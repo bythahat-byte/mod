@@ -2140,7 +2140,7 @@ public final class KeyTimer implements ClientModInitializer {
 								DoubleArgumentType.getDouble(ctx, "waitSeconds"))))
 						.then(argument("stacks", IntegerArgumentType.integer(1, 36)).executes(ctx ->
 								action.run(ctx, Step.inventory("chest", "name:" + StringArgumentType.getString(ctx, "name").trim(),
-										DoubleArgumentType.getDouble(ctx, "waitSeconds")).withStacks(IntegerArgumentType.getInteger(ctx, "stacks")))))))
+										DoubleArgumentType.getDouble(ctx, "waitSeconds")).withStacks(IntegerArgumentType.getInteger(ctx, "stacks"))))))))
 				// "chest <item> <wait> [stacks]": an item id like hay_block, or a name (quotes for spaces, | for either-of)
 				.then(argument("item", StringArgumentType.string())
 						.then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400))
