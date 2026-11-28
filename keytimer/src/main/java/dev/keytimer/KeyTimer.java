@@ -2140,7 +2140,24 @@ public final class KeyTimer implements ClientModInitializer {
 								DoubleArgumentType.getDouble(ctx, "waitSeconds"))))
 						.then(argument("stacks", IntegerArgumentType.integer(1, 36)).executes(ctx ->
 								action.run(ctx, Step.inventory("chest", "name:" + StringArgumentType.getString(ctx, "name").trim(),
-										DoubleArgumentType.getDouble(ctx, "waitSeconds")).withStacks(IntegerArgumentType.getInteger(ctx, "stacks"))))))));
+										DoubleArgumentType.getDouble(ctx, "waitSeconds")).withStacks(IntegerArgumentType.getInteger(ctx, "stacks")))))))
+				// "chest <item> <wait> [stacks]": an item id like hay_block, or a name (quotes for spaces, | for either-of)
+				.then(argument("item", StringArgumentType.string())
+						.then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400))
+								.executes(ctx -> action.run(ctx, Step.inventory("chest", chestSpec(StringArgumentType.getString(ctx, "item")),
+										DoubleArgumentType.getDouble(ctx, "waitSeconds"))))
+								.then(argument("stacks", IntegerArgumentType.integer(1, 36)).executes(ctx ->
+										action.run(ctx, Step.inventory("chest", chestSpec(StringArgumentType.getString(ctx, "item")),
+												DoubleArgumentType.getDouble(ctx, "waitSeconds")).withStacks(IntegerArgumentType.getInteger(ctx, "stacks")))))));
+	}
+
+	/** An item id stays as it is; anything else (a display name, or several with |) is matched by name. */
+	private static String chestSpec(String raw) {
+		String t = raw.trim();
+		if (t.contains("|") || t.startsWith("name:")) {
+			return t.startsWith("name:") ? t : "name:" + t;
+		}
+		return parseItem(t.toLowerCase(Locale.ROOT)) != null ? t.toLowerCase(Locale.ROOT) : "name:" + t;
 	}
 
 	/** "goto <keys> <x|z> <coordinate> <wait>": hold the keys until that F3 coordinate is reached (or you hit a wall). */
