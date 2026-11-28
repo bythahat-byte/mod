@@ -47,6 +47,18 @@ public final class SafeLogout implements ClientModInitializer {
 		Set<String> admins = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
 		double adminDelaySeconds = 3;
 		double relogGraceSeconds = 10;
+		/** Discord: webhook to post to (empty = off), what to put in front of join alerts, and the live status message. */
+		String discordWebhook = "";
+		String discordPing = "@everyone";
+		String discordStatusMessage = "";
+	}
+
+	static Config config() {
+		return config;
+	}
+
+	static void saveConfig() {
+		save();
 	}
 
 	private static Config config = new Config();
@@ -82,6 +94,7 @@ public final class SafeLogout implements ClientModInitializer {
 			}
 		});
 		ClientTickEvents.END_CLIENT_TICK.register(SafeLogout::tick);
+		ClientTickEvents.END_CLIENT_TICK.register(DiscordNotifier::tick);
 		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> dispatcher.register(literal("safelogout")
 				.executes(ctx -> status(ctx.getSource()::sendFeedback))
 				.then(literal("add").then(argument("name", StringArgumentType.word()).executes(ctx -> {
@@ -154,6 +167,34 @@ public final class SafeLogout implements ClientModInitializer {
 							+ "s without you leaving").formatted(Formatting.GREEN));
 					return 1;
 				})))
+				.then(literal("discord")
+						.executes(ctx -> DiscordNotifier.status(ctx.getSource()::sendFeedback))
+						.then(literal("off").executes(ctx -> {
+							config.discordWebhook = "";
+							config.discordStatusMessage = "";
+							save();
+							ctx.getSource().sendFeedback(Text.literal("Discord alerts off").formatted(Formatting.YELLOW));
+							return 1;
+						}))
+						.then(literal("test").executes(ctx -> DiscordNotifier.test(ctx.getSource()::sendFeedback)))
+						.then(literal("ping").then(argument("text", StringArgumentType.greedyString()).executes(ctx -> {
+							config.discordPing = StringArgumentType.getString(ctx, "text").trim();
+							save();
+							ctx.getSource().sendFeedback(Text.literal("Join alerts will start with: " + config.discordPing).formatted(Formatting.GREEN));
+							return 1;
+						})))
+						.then(literal("webhook").then(argument("url", StringArgumentType.greedyString()).executes(ctx -> {
+							String url = StringArgumentType.getString(ctx, "url").trim();
+							if (!url.matches("https://(ptb\\.|canary\\.)?discord(app)?\\.com/api/webhooks/\\d+/[\\w-]+")) {
+								ctx.getSource().sendError(Text.literal("That doesn't look like a Discord webhook link"));
+								return 0;
+							}
+							config.discordWebhook = url;
+							config.discordStatusMessage = "";
+							save();
+							ctx.getSource().sendFeedback(Text.literal("Discord alerts on. Try /safelogout discord test").formatted(Formatting.GREEN));
+							return 1;
+						}))))
 				.then(literal("list").executes(ctx -> status(ctx.getSource()::sendFeedback)))
 				.then(literal("on").executes(ctx -> setEnabled(true, ctx.getSource()::sendFeedback)))
 				.then(literal("off").executes(ctx -> setEnabled(false, ctx.getSource()::sendFeedback)))

@@ -16,3 +16,14 @@ Leaves the server when a player on your list comes online (appears in the Tab li
 ```
 
 The list is saved in `config/safelogout.json`. Only works on servers that show players in the Tab list.
+
+## Discord alerts
+
+```
+/safelogout discord webhook <link>   post to this Discord webhook (Channel settings > Integrations > Webhooks)
+/safelogout discord ping <text>      what join alerts start with, e.g. @everyone, <@&ROLE_ID> or <@USER_ID>
+/safelogout discord test             send a test message
+/safelogout discord off              stop posting
+```
+While you're on the server, it posts a ping when someone on your list comes online, a note when they
+go offline, and keeps one message up to date with who on the list is online right now.
