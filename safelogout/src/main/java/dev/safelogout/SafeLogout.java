@@ -51,6 +51,8 @@ public final class SafeLogout implements ClientModInitializer {
 		String discordWebhook = "";
 		String discordPing = "@everyone";
 		String discordStatusMessage = "";
+		/** "full": this game posts alerts and a status message; "bot": only a heartbeat for the Discord bot. */
+		String discordMode = "full";
 	}
 
 	static Config config() {
@@ -177,6 +179,21 @@ public final class SafeLogout implements ClientModInitializer {
 							return 1;
 						}))
 						.then(literal("test").executes(ctx -> DiscordNotifier.test(ctx.getSource()::sendFeedback)))
+						.then(literal("mode")
+								.then(literal("bot").executes(ctx -> {
+									config.discordMode = "bot";
+									config.discordStatusMessage = "";
+									save();
+									ctx.getSource().sendFeedback(Text.literal("Discord: sending heartbeats for the bot (the bot posts the alerts)").formatted(Formatting.GREEN));
+									return 1;
+								}))
+								.then(literal("full").executes(ctx -> {
+									config.discordMode = "full";
+									config.discordStatusMessage = "";
+									save();
+									ctx.getSource().sendFeedback(Text.literal("Discord: this game posts alerts itself").formatted(Formatting.GREEN));
+									return 1;
+								})))
 						.then(literal("ping").then(argument("text", StringArgumentType.greedyString()).executes(ctx -> {
 							config.discordPing = StringArgumentType.getString(ctx, "text").trim();
 							save();

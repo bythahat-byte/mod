@@ -46,13 +46,17 @@ final class DiscordNotifier {
 		if (c.discordWebhook == null || c.discordWebhook.isBlank()) {
 			return;
 		}
+		if ("bot".equals(c.discordMode)) {
+			botModeTick(client, c);
+			return;
+		}
 		long now = System.nanoTime();
 		ClientPlayNetworkHandler h = client.getNetworkHandler();
 		if (h == null || client.world == null) {
 			if (wasConnected) {
 				wasConnected = false;
 				known = null;
-				updateStatus(c, "**Not watching**: " + playerName(client) + " is not on the server right now.", true);
+				updateStatus(c, ":black_circle: " + playerName(client) + " went offline (not watching)", true);
 			}
 			handler = null;
 			return;
@@ -92,6 +96,51 @@ final class DiscordNotifier {
 			updateStatus(c, text, false);
 			lastStatusAt = now;
 		}
+	}
+
+	// ---------------------------------------------------------------- bot mode
+
+	private static boolean hbOnline;
+	private static long hbLastAt;
+	private static String hbLastList = "";
+
+	/**
+	 * Bot mode: instead of posting alerts itself, keep one message up to date with a small heartbeat
+	 * the Discord bot reads ("`SLHB` {json}"), so several accounts can be merged without double pings.
+	 */
+	private static void botModeTick(MinecraftClient client, SafeLogout.Config c) {
+		long now = System.nanoTime();
+		ClientPlayNetworkHandler h = client.getNetworkHandler();
+		boolean online = h != null && client.world != null;
+		if (online && h != handler) {
+			handler = h;
+			connectedAt = now;
+		}
+		if (online && now - connectedAt < SETTLE_NANOS) {
+			return; // let the Tab list fill in
+		}
+		String list = online ? String.join(",", listedOnline(h, c)) : "";
+		boolean changed = online != hbOnline || !list.equals(hbLastList);
+		if (!changed && (!online || now - hbLastAt < 20_000_000_000L)) {
+			return; // while online: refresh every 20 s; while offline: nothing to say
+		}
+		hbOnline = online;
+		hbLastList = list;
+		hbLastAt = now;
+		JsonObject o = new JsonObject();
+		o.addProperty("account", playerName(client));
+		o.addProperty("online", online);
+		o.addProperty("time", System.currentTimeMillis());
+		o.addProperty("server", online && client.getCurrentServerEntry() != null ? client.getCurrentServerEntry().address : "");
+		JsonArray names = new JsonArray();
+		if (online) {
+			for (String n : listedOnline(h, c)) {
+				names.add(n);
+			}
+			o.addProperty("players", h.getPlayerList().size());
+		}
+		o.add("listed", names);
+		updateStatus(c, "`SLHB` " + o, true);
 	}
 
 	private static String playerName(MinecraftClient client) {
@@ -195,8 +244,10 @@ final class DiscordNotifier {
 		SafeLogout.Config c = SafeLogout.config();
 		boolean on = c.discordWebhook != null && !c.discordWebhook.isBlank();
 		out.accept(Text.literal("Discord alerts: " + (on ? "on" : "off")).formatted(on ? Formatting.GREEN : Formatting.RED));
+		out.accept(Text.literal("  mode: " + ("bot".equals(c.discordMode) ? "bot (the Discord bot posts the alerts)" : "full (this game posts the alerts)"))
+				.formatted(Formatting.GRAY));
 		out.accept(Text.literal("  join alerts start with: " + c.discordPing).formatted(Formatting.GRAY));
-		out.accept(Text.literal("  /safelogout discord webhook <link> | ping <text> | test | off").formatted(Formatting.DARK_GRAY));
+		out.accept(Text.literal("  /safelogout discord webhook <link> | mode bot|full | ping <text> | test | off").formatted(Formatting.DARK_GRAY));
 		return 1;
 	}
 }
