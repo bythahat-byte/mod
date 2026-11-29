@@ -70,6 +70,38 @@ public final class Printer implements ClientModInitializer {
 					return 1;
 				})
 				.then(literal("on").executes(ctx -> setEnabled(true)))
+				.then(literal("layers")
+						.executes(ctx -> {
+							ctx.getSource().sendFeedback(Text.literal(layerMin == Integer.MIN_VALUE ? "Printer builds every layer"
+									: "Printer builds Y " + layerMin + " to " + layerMax).formatted(Formatting.GOLD));
+							return 1;
+						})
+						.then(literal("all").executes(ctx -> {
+							layerMin = Integer.MIN_VALUE;
+							layerMax = Integer.MAX_VALUE;
+							ctx.getSource().sendFeedback(Text.literal("Printer builds every layer").formatted(Formatting.GREEN));
+							return 1;
+						}))
+						.then(literal("here").executes(ctx -> {
+							int y = MinecraftClient.getInstance().player.getBlockPos().getY();
+							layerMin = y;
+							layerMax = y;
+							ctx.getSource().sendFeedback(Text.literal("Printer builds only Y " + y + " (the level your feet are at)").formatted(Formatting.GREEN));
+							return 1;
+						}))
+						.then(argument("from", IntegerArgumentType.integer(-64, 320))
+								.executes(ctx -> {
+									layerMin = layerMax = IntegerArgumentType.getInteger(ctx, "from");
+									ctx.getSource().sendFeedback(Text.literal("Printer builds only Y " + layerMin).formatted(Formatting.GREEN));
+									return 1;
+								})
+								.then(argument("to", IntegerArgumentType.integer(-64, 320)).executes(ctx -> {
+									int a = IntegerArgumentType.getInteger(ctx, "from"), b = IntegerArgumentType.getInteger(ctx, "to");
+									layerMin = Math.min(a, b);
+									layerMax = Math.max(a, b);
+									ctx.getSource().sendFeedback(Text.literal("Printer builds Y " + layerMin + " to " + layerMax).formatted(Formatting.GREEN));
+									return 1;
+								}))))
 				.then(literal("sneak")
 						.then(literal("on").executes(ctx -> {
 							sneak = true;
@@ -194,6 +226,9 @@ public final class Printer implements ClientModInitializer {
 					if (d > radius * radius) {
 						continue;
 					}
+					if (!inLayers(m)) {
+						continue;
+					}
 					BlockState want = schem.getBlockState(m);
 					if (want.isAir() || !(want.getBlock().asItem() instanceof BlockItem)) {
 						continue;
@@ -316,6 +351,9 @@ public final class Printer implements ClientModInitializer {
 					if (eye.squaredDistanceTo(Vec3d.ofCenter(m)) > range * range) {
 						continue;
 					}
+					if (!inLayers(m)) {
+						continue;
+					}
 					BlockState have = client.world.getBlockState(m);
 					BlockState want = schem.getBlockState(m);
 					if (have.getBlock() != want.getBlock() || have == want) {
@@ -346,6 +384,13 @@ public final class Printer implements ClientModInitializer {
 			}
 		}
 		return false;
+	}
+
+	/** Only build these Y levels (inclusive); MIN/MAX_VALUE = everything. */
+	private static int layerMin = Integer.MIN_VALUE, layerMax = Integer.MAX_VALUE;
+
+	private static boolean inLayers(BlockPos p) {
+		return p.getY() >= layerMin && p.getY() <= layerMax;
 	}
 
 	private static boolean walk;
