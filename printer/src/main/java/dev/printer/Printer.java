@@ -70,6 +70,17 @@ public final class Printer implements ClientModInitializer {
 					return 1;
 				})
 				.then(literal("on").executes(ctx -> setEnabled(true)))
+				.then(literal("sneak")
+						.then(literal("on").executes(ctx -> {
+							sneak = true;
+							ctx.getSource().sendFeedback(Text.literal("Printer holds shift when placing against chests, repeaters, doors, ...").formatted(Formatting.GREEN));
+							return 1;
+						}))
+						.then(literal("off").executes(ctx -> {
+							sneak = false;
+							ctx.getSource().sendFeedback(Text.literal("Printer won't hold shift").formatted(Formatting.YELLOW));
+							return 1;
+						})))
 				.then(literal("walk")
 						.then(literal("on").executes(ctx -> {
 							walk = true;
@@ -130,6 +141,9 @@ public final class Printer implements ClientModInitializer {
 	private static void tick(MinecraftClient client) {
 		while (toggleKey.wasPressed()) {
 			setEnabled(!enabled);
+		}
+		if (sneakHold > 0 && --sneakHold == 0) {
+			client.options.sneakKey.setPressed(false);
 		}
 		if (closeInventoryIn >= 0 && --closeInventoryIn < 0 && client.player != null && client.currentScreen instanceof InventoryScreen) {
 			client.player.closeHandledScreen();
@@ -225,6 +239,14 @@ public final class Printer implements ClientModInitializer {
 			if (how == null) {
 				continue;
 			}
+			if (sneak && interactive(client.world.getBlockState(how.hit.getBlockPos()))) {
+				// clicking this block would open/toggle it: hold sneak (shift) so it places instead
+				client.options.sneakKey.setPressed(true);
+				sneakHold = 8;
+				if (!p.isSneaking()) {
+					return false; // let the server see the sneak first, place next tick
+				}
+			}
 			// face the right way (tell the server first), click, then look back
 			float oldYaw = p.getYaw(), oldPitch = p.getPitch();
 			client.getNetworkHandler().sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(how.yaw, how.pitch, p.isOnGround(), p.horizontalCollision));
@@ -257,6 +279,25 @@ public final class Printer implements ClientModInitializer {
 	// ---------------------------------------------------------------- walking to the rest of the build
 
 	private static boolean walk;
+	/** Hold sneak when clicking blocks that would otherwise open or toggle (chests, repeaters, ...). */
+	private static boolean sneak = true;
+	private static int sneakHold;
+
+	/** Blocks that do something when right-clicked, so placing against them needs sneak. */
+	private static boolean interactive(BlockState state) {
+		Block b = state.getBlock();
+		return b instanceof net.minecraft.block.BlockWithEntity // chests, furnaces, hoppers, barrels, signs, beds, ...
+				|| b instanceof net.minecraft.block.AbstractRedstoneGateBlock // repeaters, comparators
+				|| b instanceof net.minecraft.block.DoorBlock || b instanceof net.minecraft.block.TrapdoorBlock
+				|| b instanceof net.minecraft.block.FenceGateBlock || b instanceof net.minecraft.block.ButtonBlock
+				|| b instanceof net.minecraft.block.LeverBlock || b instanceof net.minecraft.block.NoteBlock
+				|| b instanceof net.minecraft.block.CraftingTableBlock || b instanceof net.minecraft.block.AnvilBlock
+				|| b instanceof net.minecraft.block.StonecutterBlock || b instanceof net.minecraft.block.GrindstoneBlock
+				|| b instanceof net.minecraft.block.LoomBlock || b instanceof net.minecraft.block.CartographyTableBlock
+				|| b instanceof net.minecraft.block.SmithingTableBlock || b instanceof net.minecraft.block.CakeBlock
+				|| b instanceof net.minecraft.block.ComposterBlock || b instanceof net.minecraft.block.RedstoneWireBlock
+				|| b instanceof net.minecraft.block.DaylightDetectorBlock || b instanceof net.minecraft.block.RespawnAnchorBlock;
+	}
 	private static long lastPlacedAt;
 	private static BlockPos walkTarget;
 	private static long walkSince, walkBestAt;
