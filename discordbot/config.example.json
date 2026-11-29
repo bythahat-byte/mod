@@ -7,11 +7,11 @@
   "watch": ["antisbestfriend", "hydrolien", "luckysven1", "maybejt", "nexiece2", "SauerKrautSoldat", "TheFatGoldfish", "Tzemiskopoulos"],
 
   "server": "mc.mvndicraft.net",
-  "minecraftVersion": false,
+  "minecraftVersion": "1.21.11",
   "lobbyHotbarSlot": 5,
   "lobbyMenuSlot": 11,
 
   "accounts": ["your-microsoft-email@example.com"],
 
-  "heartbeatFreshSeconds": 60
+  "heartbeatFreshSeconds": 90
 }

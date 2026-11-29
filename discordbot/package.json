@@ -4,9 +4,11 @@
   "private": true,
   "description": "Discord bot: who from the watch list is online on the Minecraft server, merged from every linked account",
   "main": "bot.js",
-  "scripts": { "start": "node bot.js" },
+  "scripts": {
+    "start": "node bot.js"
+  },
   "dependencies": {
-    "discord.js": "14.16.3",
-    "mineflayer": "4.23.0"
+    "discord.js": "^14.16.3",
+    "mineflayer": "^4.23.0"
   }
 }

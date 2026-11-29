@@ -15,7 +15,7 @@ const state = fs.existsSync(STATE_FILE) ? JSON.parse(fs.readFileSync(STATE_FILE,
 const saveState = () => fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2));
 
 const watch = new Map((CONFIG.watch || []).map(n => [n.toLowerCase(), n]));
-const freshMs = (CONFIG.heartbeatFreshSeconds || 60) * 1000;
+const freshMs = (CONFIG.heartbeatFreshSeconds || 90) * 1000;
 const isWatched = name => watch.size === 0 || watch.has(name.toLowerCase());
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] });
@@ -34,7 +34,10 @@ async function readHeartbeats() {
       const hb = JSON.parse(m.content.slice(7));
       const key = String(hb.account).toLowerCase();
       const old = heartbeats.get(key);
-      if (!old || hb.time > old.time) heartbeats.set(key, hb);
+      if (!old || hb.time > old.time) {
+        if (!old || old.online !== hb.online) console.log('Heartbeat: ' + hb.account + (hb.online ? ' is on ' + hb.server : ' went offline'));
+        heartbeats.set(key, hb);
+      }
     } catch { /* not ours */ }
   }
 }
@@ -162,6 +165,7 @@ async function check() {
     let lastErr;
     for (const account of accounts) {
       try {
+        console.log('Logging in as ' + account + ' to check...');
         const all = await checkWithAccount(account);
         const names = all.filter(isWatched);
         await setLive((names.length ? ':red_circle: **Online at last check:** ' + names.join(', ') : ':green_circle: **Nobody on the list was online**')
@@ -200,7 +204,8 @@ client.on(Events.InteractionCreate, async interaction => {
   if (interaction.commandName === 'accounts') {
     const on = onlineAccounts().map(a => a.account);
     const linked = [...heartbeats.values()].map(a => a.account);
-    return interaction.reply({ content: 'On the server: **' + (on.join(', ') || 'none') + '**\nSeen before: ' + (linked.join(', ') || 'none') + '\nCan log in to check: ' + ((CONFIG.accounts || []).length) + ' account(s)', ephemeral: true });
+    const ages = [...heartbeats.values()].map(a => a.account + ' (' + Math.round((Date.now() - a.time) / 1000) + 's ago, ' + (a.online ? 'online' : 'offline') + ')');
+    return interaction.reply({ content: 'On the server: **' + (on.join(', ') || 'none') + '**\nLast heartbeats: ' + (ages.join(', ') || 'none') + '\nCan log in to check: ' + ((CONFIG.accounts || []).length) + ' account(s)', ephemeral: true });
   }
   if (interaction.commandName === 'online' && onlineAccounts().length > 0) {
     const names = [...mergedOnline(onlineAccounts()).values()];
