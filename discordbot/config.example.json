@@ -2,7 +2,8 @@
   "discordToken": "PASTE_THE_BOT_TOKEN_HERE",
   "guildId": "PASTE_YOUR_DISCORD_SERVER_ID_HERE",
   "channelId": "PASTE_THE_CHANNEL_ID_HERE",
-  "ping": "@everyone",
+  "ping": "<@&PASTE_THE_ROLE_ID_HERE>",
+  "pingOnLeave": true,
 
   "watch": ["antisbestfriend", "hydrolien", "luckysven1", "maybejt", "nexiece2", "SauerKrautSoldat", "TheFatGoldfish", "Tzemiskopoulos"],
 

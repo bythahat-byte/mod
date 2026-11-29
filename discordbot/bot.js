@@ -99,7 +99,10 @@ async function update() {
       }
     }
     for (const [key, name] of known) {
-      if (!now.has(key)) await channel.send({ content: ':white_circle: **' + name + '** went offline', allowedMentions: { parse: [] } });
+      if (!now.has(key)) {
+        const ping = CONFIG.pingOnLeave === false ? '' : (CONFIG.ping ? CONFIG.ping + ' ' : '');
+        await channel.send({ content: ping + ':white_circle: **' + name + '** went offline', allowedMentions: { parse: ping ? ['users', 'roles', 'everyone'] : [] } });
+      }
     }
   }
   known = now;
