@@ -9,8 +9,14 @@ Places the blocks of the schematic you've loaded and placed in **Litematica**, a
 
 ```
 /printer on | off
+/printer walk on     walk to the rest of the build by itself (off = stay where you are)
 /printer speed 6        blocks per second (lower it if the server complains)
 /printer range 4.5      how far it reaches
 /printer slot 9         hotbar slot items from the inventory are swapped into
 ```
 It never breaks blocks: anything already in the way is left alone.
+
+With `/printer walk on` it builds lowest blocks first and, when nothing is left within reach, walks to
+the next block it can place (up to 32 blocks away), hopping up single steps. It won't walk off drops
+deeper than one block and skips spots it can't reach for a while. It only builds what it can reach from
+the ground (about 3 blocks above your feet), so for tall walls, stand on the wall or a scaffold.

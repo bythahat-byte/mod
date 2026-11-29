@@ -66,10 +66,22 @@ public final class Printer implements ClientModInitializer {
 		ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> dispatcher.register(literal("printer")
 				.executes(ctx -> {
 					ctx.getSource().sendFeedback(Text.literal("Printer is " + (enabled ? "ON" : "OFF") + String.format(java.util.Locale.ROOT,
-							": %.1f blocks/s, reach %.1f. /printer on | off | speed <blocks/s> | range <blocks>", perSecond, range)).formatted(Formatting.GOLD));
+							": %.1f blocks/s, reach %.1f, walking %s. /printer on | off | walk on|off | speed <blocks/s> | range <blocks>", perSecond, range, walk ? "on" : "off")).formatted(Formatting.GOLD));
 					return 1;
 				})
 				.then(literal("on").executes(ctx -> setEnabled(true)))
+				.then(literal("walk")
+						.then(literal("on").executes(ctx -> {
+							walk = true;
+							ctx.getSource().sendFeedback(Text.literal("Printer will walk to the rest of the build").formatted(Formatting.GREEN));
+							return 1;
+						}))
+						.then(literal("off").executes(ctx -> {
+							walk = false;
+							stopWalking(MinecraftClient.getInstance());
+							ctx.getSource().sendFeedback(Text.literal("Printer stays where you are").formatted(Formatting.YELLOW));
+							return 1;
+						})))
 				.then(literal("off").executes(ctx -> setEnabled(false)))
 				.then(literal("speed").then(argument("perSecond", DoubleArgumentType.doubleArg(0.5, 20)).executes(ctx -> {
 					perSecond = DoubleArgumentType.getDouble(ctx, "perSecond");
@@ -91,6 +103,10 @@ public final class Printer implements ClientModInitializer {
 	private static int setEnabled(boolean on) {
 		enabled = on;
 		MinecraftClient client = MinecraftClient.getInstance();
+		if (!on) {
+			stopWalking(client);
+			walkTarget = null;
+		}
 		if (client.player != null) {
 			client.player.sendMessage(Text.literal("Printer " + (on ? "ON" : "OFF")).formatted(on ? Formatting.GREEN : Formatting.RED), true);
 			if (on && schematicWorld() == null) {
@@ -122,37 +138,42 @@ public final class Printer implements ClientModInitializer {
 			return;
 		}
 		if (client.currentScreen != null) {
+			if (walk) {
+				stopWalking(client);
+			}
 			return; // never place while a menu is open
-		}
-		budget = Math.min(budget + perSecond / 20.0, 2);
-		if (budget < 1) {
-			return;
 		}
 		World schem = schematicWorld();
 		if (schem == null) {
 			return;
 		}
-		if (placeOne(client, schem)) {
+		budget = Math.min(budget + perSecond / 20.0, 2);
+		if (budget >= 1 && placeOne(client, schem)) {
 			budget -= 1;
+		}
+		if (walk) {
+			walkTick(client, schem);
 		}
 	}
 
-	/** Finds the nearest missing block within reach and places it. True if something was placed. */
-	private static boolean placeOne(MinecraftClient client, World schem) {
+	/** A missing block of the schematic. */
+	private record Missing(BlockPos pos, BlockState want, double dist) {
+	}
+
+	/** Missing blocks around you (within {@code radius}), lowest first, then nearest. */
+	private static java.util.List<Missing> findMissing(MinecraftClient client, World schem, double radius, int below, int above) {
 		ClientPlayerEntity p = client.player;
 		Vec3d eye = p.getEyePos();
-		int r = (int) Math.ceil(range);
-		BlockPos center = BlockPos.ofFloored(eye);
-		BlockPos best = null;
-		BlockState bestState = null;
-		double bestDist = Double.MAX_VALUE;
+		int r = (int) Math.ceil(radius);
+		BlockPos feet = p.getBlockPos();
+		java.util.List<Missing> out = new java.util.ArrayList<>();
 		BlockPos.Mutable m = new BlockPos.Mutable();
 		for (int dx = -r; dx <= r; dx++) {
-			for (int dy = -r; dy <= r; dy++) {
-				for (int dz = -r; dz <= r; dz++) {
-					m.set(center.getX() + dx, center.getY() + dy, center.getZ() + dz);
+			for (int dz = -r; dz <= r; dz++) {
+				for (int dy = -below; dy <= above; dy++) {
+					m.set(feet.getX() + dx, feet.getY() + dy, feet.getZ() + dz);
 					double d = eye.squaredDistanceTo(Vec3d.ofCenter(m));
-					if (d > range * range || d >= bestDist) {
+					if (d > radius * radius) {
 						continue;
 					}
 					BlockState want = schem.getBlockState(m);
@@ -163,39 +184,171 @@ public final class Printer implements ClientModInitializer {
 					if (have == want || !(have.isReplaceable() || isHalfSlabToDouble(have, want))) {
 						continue; // already right, or something else is in the way (don't break things)
 					}
-					if (p.getBoundingBox().intersects(new net.minecraft.util.math.Box(m)) && !isHalfSlabToDouble(have, want)) {
-						continue; // would place it inside yourself
-					}
-					best = m.toImmutable();
-					bestState = want;
-					bestDist = d;
+					out.add(new Missing(m.toImmutable(), want, Math.sqrt(d)));
 				}
 			}
 		}
-		if (best == null) {
-			return false;
+		out.sort(java.util.Comparator.comparingInt((Missing x) -> x.pos().getY()).thenComparingDouble(Missing::dist));
+		return out;
+	}
+
+	private static boolean hasItem(ClientPlayerEntity p, Item item) {
+		var inv = p.getInventory();
+		for (int i = 0; i < 36; i++) {
+			if (inv.getStack(i).isOf(item)) {
+				return true;
+			}
 		}
-		Item item = bestState.getBlock().asItem();
-		if (!(item instanceof BlockItem)) {
-			return false;
+		return false;
+	}
+
+	/** Places one missing block within reach (lowest first, so walls go up from the bottom). True if placed. */
+	private static boolean placeOne(MinecraftClient client, World schem) {
+		ClientPlayerEntity p = client.player;
+		int tries = 0;
+		for (Missing miss : findMissing(client, schem, range, (int) Math.ceil(range) + 2, (int) Math.ceil(range) + 2)) {
+			BlockPos pos = miss.pos();
+			if (p.getBoundingBox().intersects(new net.minecraft.util.math.Box(pos)) && !isHalfSlabToDouble(client.world.getBlockState(pos), miss.want())) {
+				continue; // would place it inside yourself
+			}
+			Item item = miss.want().getBlock().asItem();
+			if (!hasItem(p, item) || !hasSupport(client, pos, miss.want())) {
+				continue;
+			}
+			if (++tries > 12) {
+				break;
+			}
+			if (!holdItem(client, item)) {
+				return false; // switching items this tick
+			}
+			Placement how = findPlacement(client, pos, miss.want());
+			if (how == null) {
+				continue;
+			}
+			// face the right way (tell the server first), click, then look back
+			float oldYaw = p.getYaw(), oldPitch = p.getPitch();
+			client.getNetworkHandler().sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(how.yaw, how.pitch, p.isOnGround(), p.horizontalCollision));
+			p.setYaw(how.yaw);
+			p.setPitch(how.pitch);
+			client.interactionManager.interactBlock(p, Hand.MAIN_HAND, how.hit);
+			p.swingHand(Hand.MAIN_HAND);
+			p.setYaw(oldYaw);
+			p.setPitch(oldPitch);
+			lastPlacedAt = System.nanoTime();
+			return true;
 		}
-		if (!holdItem(client, item)) {
-			return false;
+		return false;
+	}
+
+	/** Something solid next to it to click on (or a half slab to turn into a double one). */
+	private static boolean hasSupport(MinecraftClient client, BlockPos pos, BlockState want) {
+		if (isHalfSlabToDouble(client.world.getBlockState(pos), want)) {
+			return true;
 		}
-		Placement how = findPlacement(client, best, bestState);
-		if (how == null) {
-			return false;
+		for (Direction d : Direction.values()) {
+			BlockState ns = client.world.getBlockState(pos.offset(d));
+			if (!ns.isReplaceable() && !ns.isAir()) {
+				return true;
+			}
 		}
-		// face the right way (tell the server first), click, then look back
-		float oldYaw = p.getYaw(), oldPitch = p.getPitch();
-		client.getNetworkHandler().sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(how.yaw, how.pitch, p.isOnGround(), p.horizontalCollision));
-		p.setYaw(how.yaw);
-		p.setPitch(how.pitch);
-		client.interactionManager.interactBlock(p, Hand.MAIN_HAND, how.hit);
-		p.swingHand(Hand.MAIN_HAND);
-		p.setYaw(oldYaw);
-		p.setPitch(oldPitch);
-		return true;
+		return false;
+	}
+
+	// ---------------------------------------------------------------- walking to the rest of the build
+
+	private static boolean walk;
+	private static long lastPlacedAt;
+	private static BlockPos walkTarget;
+	private static long walkSince, walkBestAt;
+	private static double walkBest;
+	private static final java.util.Map<BlockPos, Long> skipUntil = new java.util.HashMap<>();
+	private static int walkScanTicks;
+	private static long lastMessageAt;
+
+	private static void setWalkKeys(MinecraftClient client, boolean forward, boolean jump) {
+		client.options.forwardKey.setPressed(forward);
+		client.options.jumpKey.setPressed(jump);
+	}
+
+	/**
+	 * When nothing is left within reach, walk towards the nearest block that can be placed next
+	 * (lowest first): face it, walk, hop up single steps, never off a drop of more than one block.
+	 */
+	private static void walkTick(MinecraftClient client, World schem) {
+		ClientPlayerEntity p = client.player;
+		long now = System.nanoTime();
+		if (now - lastPlacedAt < 600_000_000L) {
+			stopWalking(client); // still placing here
+			return;
+		}
+		if (walkTarget == null || ++walkScanTicks >= 10) {
+			walkScanTicks = 0;
+			BlockPos old = walkTarget;
+			walkTarget = null;
+			int feetY = p.getBlockPos().getY();
+			for (Missing miss : findMissing(client, schem, 32, 3, 5)) {
+				Long skip = skipUntil.get(miss.pos());
+				if (skip != null && skip > now) {
+					continue;
+				}
+				int dy = miss.pos().getY() - feetY;
+				if (dy > 3 || dy < -2 || !hasItem(p, miss.want().getBlock().asItem()) || !hasSupport(client, miss.pos(), miss.want())) {
+					continue; // out of reach upwards/downwards, no item, or nothing to place it against yet
+				}
+				walkTarget = miss.pos();
+				break;
+			}
+			if (walkTarget == null) {
+				stopWalking(client);
+				if (now - lastMessageAt > 10_000_000_000L) {
+					lastMessageAt = now;
+					p.sendMessage(Text.literal("Printer: nothing left I can reach from the ground (done, out of blocks, or blocks too high)")
+							.formatted(Formatting.YELLOW), true);
+				}
+				return;
+			}
+			if (!walkTarget.equals(old)) {
+				walkSince = now;
+				walkBest = Double.MAX_VALUE;
+				walkBestAt = now;
+			}
+		}
+		Vec3d target = Vec3d.ofCenter(walkTarget);
+		double dist = p.getEyePos().distanceTo(target);
+		if (dist <= range - 0.7) {
+			stopWalking(client); // in reach: the placer takes over
+			return;
+		}
+		if (dist < walkBest - 0.2) {
+			walkBest = dist;
+			walkBestAt = now;
+		}
+		if (now - walkBestAt > 4_000_000_000L || now - walkSince > 40_000_000_000L) {
+			skipUntil.put(walkTarget, now + 30_000_000_000L); // can't get there: try others for a while
+			walkTarget = null;
+			stopWalking(client);
+			return;
+		}
+		double dx = target.x - p.getX(), dz = target.z - p.getZ();
+		float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+		p.setYaw(yaw);
+		p.setHeadYaw(yaw);
+		// don't walk off a drop: the ground one step ahead and the block below it must not both be air
+		Vec3d ahead = new Vec3d(p.getX() - Math.sin(Math.toRadians(yaw)) * 0.8, p.getY(), p.getZ() + Math.cos(Math.toRadians(yaw)) * 0.8);
+		BlockPos aheadFeet = BlockPos.ofFloored(ahead);
+		boolean drop = client.world.getBlockState(aheadFeet.down()).isAir() && client.world.getBlockState(aheadFeet.down(2)).isAir()
+				&& client.world.getBlockState(aheadFeet).isAir();
+		if (drop) {
+			skipUntil.put(walkTarget, now + 30_000_000_000L);
+			walkTarget = null;
+			stopWalking(client);
+			return;
+		}
+		setWalkKeys(client, true, p.horizontalCollision && p.isOnGround());
+	}
+
+	private static void stopWalking(MinecraftClient client) {
+		setWalkKeys(client, false, false);
 	}
 
 	private static boolean isHalfSlabToDouble(BlockState have, BlockState want) {
