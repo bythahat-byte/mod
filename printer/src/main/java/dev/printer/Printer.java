@@ -520,6 +520,49 @@ public final class Printer implements ClientModInitializer {
 				Direction side = bottom ? Direction.UP : Direction.DOWN;
 				return new Placement(new BlockHitResult(Vec3d.ofCenter(pos).add(0, bottom ? 0.5 : -0.5, 0), side, pos, false), oldYaw, oldPitch);
 			}
+			// First choice: a placement that looks like a real one. Click a face you can actually see,
+			// looking straight at the point you click (servers with anti-cheat reject anything else).
+			Vec3d eye = p.getEyePos();
+			double[] grid = {0.5, 0.25, 0.75, 0.1, 0.9};
+			for (Direction d : Direction.values()) {
+				BlockPos neighbor = pos.offset(d);
+				BlockState ns = client.world.getBlockState(neighbor);
+				if (ns.isReplaceable() || ns.isAir()) {
+					continue;
+				}
+				Direction face = d.getOpposite();
+				Vec3d normal = new Vec3d(face.getOffsetX(), face.getOffsetY(), face.getOffsetZ());
+				Vec3d faceCenter = Vec3d.ofCenter(neighbor).add(normal.multiply(0.5));
+				if (eye.subtract(faceCenter).dotProduct(normal) <= 0) {
+					continue; // that face points away from you: you couldn't click it
+				}
+				for (double u : grid) {
+					for (double v : grid) {
+						Vec3d hitVec = facePoint(neighbor, face, u, v);
+						if (eye.distanceTo(hitVec) > range) {
+							continue;
+						}
+						// nothing in the way between your eyes and that point
+						net.minecraft.util.hit.BlockHitResult ray = client.world.raycast(new net.minecraft.world.RaycastContext(eye,
+								hitVec.subtract(normal.multiply(0.02)), net.minecraft.world.RaycastContext.ShapeType.OUTLINE,
+								net.minecraft.world.RaycastContext.FluidHandling.NONE, p));
+						if (ray.getType() != net.minecraft.util.hit.HitResult.Type.BLOCK || !ray.getBlockPos().equals(neighbor) || ray.getSide() != face) {
+							continue;
+						}
+						Vec3d to = hitVec.subtract(eye);
+						float yaw = (float) Math.toDegrees(Math.atan2(-to.x, to.z));
+						float pitch = (float) -Math.toDegrees(Math.atan2(to.y, Math.sqrt(to.x * to.x + to.z * to.z)));
+						BlockHitResult hit = new BlockHitResult(ray.getPos(), face, neighbor, false);
+						p.setYaw(yaw);
+						p.setPitch(pitch);
+						BlockState result = block.getPlacementState(new ItemPlacementContext(p, Hand.MAIN_HAND, stack, hit));
+						if (result != null && placementMatches(result, want)) {
+							return new Placement(hit, yaw, pitch);
+						}
+					}
+				}
+			}
+			// Otherwise: any way that gives the right facing (works on servers that don't check where you look)
 			for (Direction d : Direction.values()) {
 				BlockPos neighbor = pos.offset(d);
 				BlockState ns = client.world.getBlockState(neighbor);
@@ -556,6 +599,19 @@ public final class Printer implements ClientModInitializer {
 			p.setPitch(oldPitch);
 		}
 		return found;
+	}
+
+	/** A point on a block face: u and v (0-1) across the face. */
+	private static Vec3d facePoint(BlockPos b, Direction face, double u, double v) {
+		double x = b.getX(), y = b.getY(), z = b.getZ();
+		return switch (face) {
+			case UP -> new Vec3d(x + u, y + 1, z + v);
+			case DOWN -> new Vec3d(x + u, y, z + v);
+			case NORTH -> new Vec3d(x + u, y + v, z);
+			case SOUTH -> new Vec3d(x + u, y + v, z + 1);
+			case WEST -> new Vec3d(x, y + v, z + u);
+			case EAST -> new Vec3d(x + 1, y + v, z + u);
+		};
 	}
 
 	private static boolean placementMatches(BlockState result, BlockState want) {
