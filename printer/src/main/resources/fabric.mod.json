@@ -1,0 +1,22 @@
+{
+	"schemaVersion": 1,
+	"id": "printer",
+	"version": "${version}",
+	"name": "Schematic Printer",
+	"description": "Places the blocks of the Litematica schematic you have placed, around you, with the right items and facing.",
+	"authors": ["bythahat"],
+	"license": "MIT",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["dev.printer.Printer"]
+	},
+	"depends": {
+		"fabricloader": ">=0.17.0",
+		"minecraft": "~1.21.11",
+		"java": ">=21",
+		"fabric-api": "*"
+	},
+	"suggests": {
+		"litematica": "*"
+	}
+}
