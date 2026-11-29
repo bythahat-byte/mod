@@ -22,6 +22,14 @@
     {
       "key": null,
       "holdSeconds": 0,
+      "waitSeconds": 0.2,
+      "blocks": 0,
+      "action": "leaveifnone",
+      "item": "name:Rennet"
+    },
+    {
+      "key": null,
+      "holdSeconds": 0,
       "waitSeconds": 0.3,
       "blocks": 0,
       "action": "stash",
@@ -2364,6 +2372,14 @@
         {
           "key": null,
           "holdSeconds": 0,
+          "waitSeconds": 0.2,
+          "blocks": 0,
+          "action": "leaveifnone",
+          "item": "name:Rennet"
+        },
+        {
+          "key": null,
+          "holdSeconds": 0,
           "waitSeconds": 0.3,
           "blocks": 0,
           "action": "stash",
@@ -2986,6 +3002,14 @@
           "item": "name:Rennet",
           "stacks": 16,
           "wheatBelow": 0
+        },
+        {
+          "key": null,
+          "holdSeconds": 0,
+          "waitSeconds": 0.2,
+          "blocks": 0,
+          "action": "leaveifnone",
+          "item": "name:Rennet"
         },
         {
           "key": null,

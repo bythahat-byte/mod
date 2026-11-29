@@ -554,6 +554,17 @@ public final class KeyTimer implements ClientModInitializer {
 			return;
 		}
 		long now = System.nanoTime();
+		if (client.player.isDead() || client.player.getHealth() <= 0
+				|| client.currentScreen instanceof net.minecraft.client.gui.screen.DeathScreen) {
+			// died while running: stop and leave (no auto-rejoin), so nothing keeps going in a bad spot
+			logInfo("Leaving: died while running");
+			stop(null);
+			Rejoin.cancel();
+			if (client.getNetworkHandler() != null) {
+				client.getNetworkHandler().getConnection().disconnect(Text.literal("Key Timer: you died, so you left the server."));
+			}
+			return;
+		}
 		checkLeave(client, now);
 		if (!running) {
 			return;
