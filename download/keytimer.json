@@ -3616,6 +3616,14 @@
         {
           "key": null,
           "holdSeconds": 0,
+          "waitSeconds": 0.2,
+          "blocks": 0,
+          "action": "leaveifnone",
+          "item": "name:Clothbound Cheddar|Pecorino Romano|Double Gloucester"
+        },
+        {
+          "key": null,
+          "holdSeconds": 0,
           "waitSeconds": 0.3,
           "blocks": 0,
           "action": "look",

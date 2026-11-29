@@ -695,6 +695,31 @@ public final class KeyTimer implements ClientModInitializer {
 			nextStepAt = now + (long) (step.waitSeconds * 1_000_000_000L);
 			return;
 		}
+		if ("leaveifnone".equals(step.action)) {
+			stepIndex++;
+			java.util.function.Predicate<net.minecraft.item.ItemStack> matches = itemMatcher(step.item);
+			int have = 0;
+			if (matches != null) {
+				net.minecraft.entity.player.PlayerInventory inv = client.player.getInventory();
+				for (int i = 0; i < inv.size(); i++) {
+					if (matches.test(inv.getStack(i))) {
+						have += inv.getStack(i).getCount();
+					}
+				}
+			}
+			if (matches != null && have == 0) {
+				String what = step.item.replace("name:", "").replace("|", " / ");
+				logInfo("Leaving: no " + what + " left");
+				stop(null);
+				Rejoin.cancel();
+				if (client.getNetworkHandler() != null) {
+					client.getNetworkHandler().getConnection().disconnect(Text.literal("Key Timer: no " + what + " left in the chest or your inventory, so you left the server."));
+				}
+				return;
+			}
+			nextStepAt = now + (long) (step.waitSeconds * 1_000_000_000L);
+			return;
+		}
 		if ("mine".equals(step.action)) {
 			stepIndex++;
 			mnX = Math.min(step.mineX1, step.mineX2);
@@ -1867,6 +1892,7 @@ public final class KeyTimer implements ClientModInitializer {
 					: "chest".equals(s.action) ? "take " + (s.item != null && s.item.startsWith("name:") ? "items named " + s.item.substring(5) : s.item) + " from the chest you're looking at (up to " + (s.stacks > 0 ? s.stacks : 9) + " stacks)"
 					: "mine".equals(s.action) ? "mine everything from " + s.mineX1 + " " + s.mineY1 + " " + s.mineZ1 + " to " + s.mineX2 + " " + s.mineY2 + " " + s.mineZ2
 					: "walkto".equals(s.action) ? "walk to x " + trim(s.walkX) + ", z " + trim(s.walkZ) + (s.walkTolerance != null ? " (within " + trim(s.walkTolerance) + ")" : "")
+					: "leaveifnone".equals(s.action) ? "leave the server if you have no " + s.item.replace("name:", "").replace("|", " / ")
 					: "eat".equals(s.action) ? "eat every " + s.item.replace("name:", "").replace("|", " / ") + " in the inventory"
 					: "swapin".equals(s.action) ? "fill the hotbar with " + (s.item != null && s.item.startsWith("name:") ? "items named " + s.item.substring(5) : s.item) + " (swapping out whatever is there)"
 					: "stash".equals(s.action) ? "move " + (s.item != null && s.item.startsWith("name:") ? "items named " + s.item.substring(5) : s.item) + " from the hotbar into the inventory"
@@ -1949,6 +1975,10 @@ public final class KeyTimer implements ClientModInitializer {
 								.then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400)).executes(ctx -> walkStep(ctx, action, null))
 										.then(argument("tolerance", DoubleArgumentType.doubleArg(0.02, 3)).executes(ctx ->
 												walkStep(ctx, action, DoubleArgumentType.getDouble(ctx, "tolerance"))))))))
+				.then(literal("leaveifnone").then(argument("items", StringArgumentType.string())
+						.then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400)).executes(ctx ->
+								action.run(ctx, Step.inventory("leaveifnone", chestSpec(StringArgumentType.getString(ctx, "items")),
+										DoubleArgumentType.getDouble(ctx, "waitSeconds")))))))
 				.then(literal("eat").then(argument("items", StringArgumentType.string())
 						.then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400)).executes(ctx ->
 								action.run(ctx, Step.inventory("eat", StringArgumentType.getString(ctx, "items").trim(),
@@ -2267,6 +2297,7 @@ public final class KeyTimer implements ClientModInitializer {
 					: "chest".equals(s.action) ? "take " + (s.item != null && s.item.startsWith("name:") ? "items named " + s.item.substring(5) : s.item) + " from the chest you're looking at (up to " + (s.stacks > 0 ? s.stacks : 9) + " stacks)"
 					: "mine".equals(s.action) ? "mine everything from " + s.mineX1 + " " + s.mineY1 + " " + s.mineZ1 + " to " + s.mineX2 + " " + s.mineY2 + " " + s.mineZ2
 					: "walkto".equals(s.action) ? "walk to x " + trim(s.walkX) + ", z " + trim(s.walkZ) + (s.walkTolerance != null ? " (within " + trim(s.walkTolerance) + ")" : "")
+					: "leaveifnone".equals(s.action) ? "leave the server if you have no " + s.item.replace("name:", "").replace("|", " / ")
 					: "eat".equals(s.action) ? "eat every " + s.item.replace("name:", "").replace("|", " / ") + " in the inventory"
 					: "swapin".equals(s.action) ? "fill the hotbar with " + (s.item != null && s.item.startsWith("name:") ? "items named " + s.item.substring(5) : s.item) + " (swapping out whatever is there)"
 					: "stash".equals(s.action) ? "move " + (s.item != null && s.item.startsWith("name:") ? "items named " + s.item.substring(5) : s.item) + " from the hotbar into the inventory"
