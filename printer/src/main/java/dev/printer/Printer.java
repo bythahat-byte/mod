@@ -161,8 +161,12 @@ public final class Printer implements ClientModInitializer {
 		if (schem == null) {
 			return;
 		}
+		if (pending != null) {
+			finishPending(client);
+			return;
+		}
 		budget = Math.min(budget + perSecond / 20.0, 2);
-		if (budget >= 1 && placeOne(client, schem)) {
+		if (budget >= 1 && (fixSettings(client, schem) || placeOne(client, schem))) {
 			budget -= 1;
 		}
 		if (walk) {
@@ -247,15 +251,12 @@ public final class Printer implements ClientModInitializer {
 					return false; // let the server see the sneak first, place next tick
 				}
 			}
-			// face the right way (tell the server first), click, then look back
-			float oldYaw = p.getYaw(), oldPitch = p.getPitch();
-			client.getNetworkHandler().sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(how.yaw, how.pitch, p.isOnGround(), p.horizontalCollision));
+			// turn to face the right way now; the click happens next tick, after the game has sent the
+			// new direction to the server the normal way (so the server places it facing the same way)
+			pending = new Pending(how, pos, p.getYaw(), p.getPitch());
 			p.setYaw(how.yaw);
 			p.setPitch(how.pitch);
-			client.interactionManager.interactBlock(p, Hand.MAIN_HAND, how.hit);
-			p.swingHand(Hand.MAIN_HAND);
-			p.setYaw(oldYaw);
-			p.setPitch(oldPitch);
+			p.setHeadYaw(how.yaw);
 			lastPlacedAt = System.nanoTime();
 			return true;
 		}
@@ -277,6 +278,75 @@ public final class Printer implements ClientModInitializer {
 	}
 
 	// ---------------------------------------------------------------- walking to the rest of the build
+
+	/** A placement waiting for the server to see the new facing (done on the next tick). */
+	private record Pending(Placement how, BlockPos pos, float backYaw, float backPitch) {
+	}
+
+	private static Pending pending;
+
+	private static void finishPending(MinecraftClient client) {
+		Pending pd = pending;
+		pending = null;
+		ClientPlayerEntity p = client.player;
+		p.setYaw(pd.how.yaw);
+		p.setPitch(pd.how.pitch);
+		client.getNetworkHandler().sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(pd.how.yaw, pd.how.pitch, p.isOnGround(), p.horizontalCollision));
+		client.interactionManager.interactBlock(p, Hand.MAIN_HAND, pd.how.hit);
+		p.swingHand(Hand.MAIN_HAND);
+		p.setYaw(pd.backYaw);
+		p.setPitch(pd.backPitch);
+		p.setHeadYaw(pd.backYaw);
+	}
+
+	/**
+	 * Settings you change by right-clicking a placed block (repeater delay, comparator mode, note,
+	 * daylight sensor): click it until it matches the schematic. True if it clicked something.
+	 */
+	private static boolean fixSettings(MinecraftClient client, World schem) {
+		ClientPlayerEntity p = client.player;
+		Vec3d eye = p.getEyePos();
+		int r = (int) Math.ceil(range);
+		BlockPos center = BlockPos.ofFloored(eye);
+		BlockPos.Mutable m = new BlockPos.Mutable();
+		for (int dx = -r; dx <= r; dx++) {
+			for (int dy = -r; dy <= r; dy++) {
+				for (int dz = -r; dz <= r; dz++) {
+					m.set(center.getX() + dx, center.getY() + dy, center.getZ() + dz);
+					if (eye.squaredDistanceTo(Vec3d.ofCenter(m)) > range * range) {
+						continue;
+					}
+					BlockState have = client.world.getBlockState(m);
+					BlockState want = schem.getBlockState(m);
+					if (have.getBlock() != want.getBlock() || have == want) {
+						continue;
+					}
+					boolean differs = false;
+					for (String name : new String[] {"delay", "mode", "note", "inverted"}) {
+						for (Property<?> prop : want.getProperties()) {
+							if (prop.getName().equals(name) && have.contains(prop) && !have.get(prop).equals(want.get(prop))) {
+								differs = true;
+							}
+						}
+					}
+					if (!differs) {
+						continue;
+					}
+					if (client.options.sneakKey.isPressed() || p.isSneaking()) {
+						client.options.sneakKey.setPressed(false); // sneaking would place instead of clicking it
+						sneakHold = 0;
+						return true;
+					}
+					BlockPos pos = m.toImmutable();
+					client.interactionManager.interactBlock(p, Hand.MAIN_HAND,
+							new BlockHitResult(Vec3d.ofCenter(pos).add(0, 0.4, 0), Direction.UP, pos, false));
+					p.swingHand(Hand.MAIN_HAND);
+					return true;
+				}
+			}
+		}
+		return false;
+	}
 
 	private static boolean walk;
 	/** Hold sneak when clicking blocks that would otherwise open or toggle (chests, repeaters, ...). */
