@@ -1551,6 +1551,13 @@ public final class KeyTimer implements ClientModInitializer {
 	private static String lootName = "";
 	private static int lbX, lbY, lbZ, ubX, ubY, ubZ;
 	private static net.minecraft.util.math.BlockPos lootTarget, lootHome;
+	private static net.minecraft.util.math.Vec3d lootAim;
+	private static int lootCellX, lootCellZ;
+	/** chest + standing spot pairs that didn't work, and how many times each chest failed. */
+	private static final java.util.Set<String> lootBad = new java.util.HashSet<>();
+	private static final java.util.Map<net.minecraft.util.math.BlockPos, Integer> lootFails = new java.util.HashMap<>();
+	private static boolean lootRetried;
+	private static int lootEmptiedTotal;
 	private static final List<double[]> lootPath = new ArrayList<>();
 	private static int lootPathIndex;
 	private static final int L_PLAN = 0, L_WALK = 1, L_AIM = 2, L_CLICK = 3, L_OPEN = 4, L_TAKE = 5, L_HOME = 6;
@@ -1693,16 +1700,47 @@ public final class KeyTimer implements ClientModInitializer {
 		lootPathIndex = 0;
 	}
 
-	/** Picks the chest that's quickest to get within reach of, and the path there. False if none is left. */
+	/** Where to aim at chest {@code c} from {@code eye} so nothing is in the way, or null if it can't be seen from there. */
+	private static net.minecraft.util.math.Vec3d lootAimPoint(MinecraftClient client, net.minecraft.util.math.BlockPos c, net.minecraft.util.math.Vec3d eye) {
+		net.minecraft.client.world.ClientWorld w = client.world;
+		net.minecraft.util.math.BlockPos other = otherHalf(w.getBlockState(c), c);
+		double x = c.getX(), y = c.getY(), z = c.getZ();
+		List<net.minecraft.util.math.Vec3d> pts = new ArrayList<>();
+		// the middle of each face that points towards you first, then the centre
+		if (eye.x < x) pts.add(new net.minecraft.util.math.Vec3d(x + 0.03, y + 0.44, z + 0.5));
+		if (eye.x > x + 1) pts.add(new net.minecraft.util.math.Vec3d(x + 0.97, y + 0.44, z + 0.5));
+		if (eye.z < z) pts.add(new net.minecraft.util.math.Vec3d(x + 0.5, y + 0.44, z + 0.03));
+		if (eye.z > z + 1) pts.add(new net.minecraft.util.math.Vec3d(x + 0.5, y + 0.44, z + 0.97));
+		if (eye.y > y + 0.875) pts.add(new net.minecraft.util.math.Vec3d(x + 0.5, y + 0.85, z + 0.5));
+		if (eye.y < y) pts.add(new net.minecraft.util.math.Vec3d(x + 0.5, y + 0.03, z + 0.5));
+		pts.add(new net.minecraft.util.math.Vec3d(x + 0.5, y + 0.44, z + 0.5));
+		double range = Math.min(4.5, client.player.getBlockInteractionRange()) - 0.1;
+		for (net.minecraft.util.math.Vec3d pt : pts) {
+			if (eye.distanceTo(pt) > range) {
+				continue;
+			}
+			net.minecraft.util.math.Vec3d end = eye.add(pt.subtract(eye).multiply(1.05));
+			net.minecraft.util.hit.BlockHitResult hit = w.raycast(new net.minecraft.world.RaycastContext(eye, end,
+					net.minecraft.world.RaycastContext.ShapeType.OUTLINE, net.minecraft.world.RaycastContext.FluidHandling.NONE, client.player));
+			if (hit.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK
+					&& (hit.getBlockPos().equals(c) || hit.getBlockPos().equals(other))) {
+				return pt;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Picks the chest that's quickest to get to a spot with a clear view of (within reach), and
+	 * the path there. False if none is left.
+	 */
 	private static boolean lootPlan(MinecraftClient client) {
 		net.minecraft.client.world.ClientWorld w = client.world;
 		Object[] g = lootDistances(client);
 		double[] dist = (double[]) g[0];
 		int x0 = (int) g[2], z0 = (int) g[3], sx = (int) g[4], sz = (int) g[5], y = (int) g[6];
-		double reach = Math.min(4.5, client.player.getBlockInteractionRange()) - 0.6;
-		double best = Double.MAX_VALUE;
-		int bestCell = -1;
-		net.minecraft.util.math.BlockPos bestChest = null;
+		double reach = Math.min(4.5, client.player.getBlockInteractionRange()) - 0.5;
+		List<double[]> cands = new ArrayList<>(); // [cost, chest x, y, z, cell]
 		net.minecraft.util.math.BlockPos.Mutable m = new net.minecraft.util.math.BlockPos.Mutable();
 		for (int cx = lbX; cx <= ubX; cx++) {
 			for (int cy = lbY; cy <= ubY; cy++) {
@@ -1711,12 +1749,11 @@ public final class KeyTimer implements ClientModInitializer {
 					if (lootDone.contains(m) || lootSkip.contains(m) || !isChest(w.getBlockState(m))) {
 						continue;
 					}
-					// reachable floor blocks near this chest
 					int r = (int) Math.ceil(reach) + 1;
 					for (int i = Math.max(0, cx - x0 - r); i <= Math.min(sx - 1, cx - x0 + r); i++) {
 						for (int k = Math.max(0, cz - z0 - r); k <= Math.min(sz - 1, cz - z0 + r); k++) {
 							double d = dist[i * sz + k];
-							if (d == Double.MAX_VALUE || d > best) {
+							if (d == Double.MAX_VALUE || lootBad.contains(m.asLong() + ":" + (x0 + i) + "," + (z0 + k))) {
 								continue;
 							}
 							double ex = x0 + i + 0.5, ey = y + 1.62, ez = z0 + k + 0.5;
@@ -1727,23 +1764,35 @@ public final class KeyTimer implements ClientModInitializer {
 							if (reachDist > reach) {
 								continue;
 							}
-							double cost = d + reachDist * 0.01 + cy * 0.001; // nearest first; at one spot, closest chest first
-							if (cost < best) {
-								best = cost;
-								bestCell = i * sz + k;
-								bestChest = m.toImmutable();
-							}
+							// nearest walk first; then face-on (close) chests before ones at an angle
+							cands.add(new double[] {d + reachDist * 0.3 + cy * 0.001, cx, cy, cz, i * sz + k});
 						}
 					}
 				}
 			}
 		}
-		if (bestChest == null) {
-			return false;
+		cands.sort((a, b) -> Double.compare(a[0], b[0]));
+		int tests = 0;
+		for (double[] c : cands) {
+			if (tests++ > 3000) {
+				break;
+			}
+			net.minecraft.util.math.BlockPos chest = new net.minecraft.util.math.BlockPos((int) c[1], (int) c[2], (int) c[3]);
+			int cell = (int) c[4];
+			net.minecraft.util.math.Vec3d eye = new net.minecraft.util.math.Vec3d(x0 + cell / sz + 0.5, y + 1.62, z0 + cell % sz + 0.5);
+			net.minecraft.util.math.Vec3d aim = lootAimPoint(client, chest, eye);
+			if (aim == null) {
+				lootBad.add(chest.asLong() + ":" + (x0 + cell / sz) + "," + (z0 + cell % sz));
+				continue;
+			}
+			lootTarget = chest;
+			lootAim = aim;
+			lootCellX = x0 + cell / sz;
+			lootCellZ = z0 + cell % sz;
+			lootMakePath(g, cell);
+			return true;
 		}
-		lootTarget = bestChest;
-		lootMakePath(g, bestCell);
-		return true;
+		return false;
 	}
 
 	/** Walks along lootPath. Returns 1 while walking, 0 when there, -1 when stuck. */
@@ -1819,8 +1868,8 @@ public final class KeyTimer implements ClientModInitializer {
 		looting = false;
 		setWalkKeys(client, false, false, false, false);
 		if (lootFinished) {
-			say(Text.literal("Key Timer: every chest is emptied (" + lootDone.size() / 2 + " done"
-					+ (lootSkip.isEmpty() ? "" : ", " + lootSkip.size() + " couldn't be reached") + ")").formatted(Formatting.GREEN));
+			say(Text.literal("Key Timer: every chest is emptied (" + lootEmptiedTotal + " chests"
+					+ (lootSkip.isEmpty() ? "" : ", " + lootSkip.size() + " chest blocks couldn't be reached, e.g. " + lootSkip.iterator().next().toShortString()) + ")").formatted(Formatting.GREEN));
 		} else {
 			actionBar(Text.literal("Key Timer: inventory full, " + lootEmptied + " chests emptied this trip").formatted(Formatting.GREEN));
 		}
@@ -1830,6 +1879,16 @@ public final class KeyTimer implements ClientModInitializer {
 	private static boolean chestScreenOpen(MinecraftClient client) {
 		return client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?>
 				&& !(client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.InventoryScreen);
+	}
+
+	/** This spot didn't work for the target chest: try another spot, and only give up on the chest after 4 tries. */
+	private static void lootFailed(net.minecraft.client.world.ClientWorld w) {
+		lootBad.add(lootTarget.asLong() + ":" + lootCellX + "," + lootCellZ);
+		int n = lootFails.merge(lootTarget, 1, Integer::sum);
+		if (n >= 4) {
+			markLooted(w, lootTarget, lootSkip);
+		}
+		lootStage = L_PLAN;
 	}
 
 	private static void tickLoot(MinecraftClient client, long now) {
@@ -1849,7 +1908,16 @@ public final class KeyTimer implements ClientModInitializer {
 					lootGoHome(client);
 					return;
 				}
-				if (!lootPlan(client)) {
+				boolean found = lootPlan(client);
+				if (!found && !lootRetried && (!lootSkip.isEmpty() || !lootBad.isEmpty())) {
+					lootRetried = true; // one more go at everything that failed, from wherever you are now
+					lootSkip.clear();
+					lootBad.clear();
+					lootFails.clear();
+					lootDelay = 2;
+					return;
+				}
+				if (!found) {
 					lootFinished = true;
 					lootGoHome(client);
 					return;
@@ -1861,8 +1929,7 @@ public final class KeyTimer implements ClientModInitializer {
 			case L_WALK -> {
 				int r = lootWalk(client, now);
 				if (r < 0) {
-					markLooted(w, lootTarget, lootSkip); // can't get to it
-					lootStage = L_PLAN;
+					lootFailed(w); // couldn't get to that spot: try another
 				} else if (r == 0) {
 					lootStage = L_AIM;
 					lootTicks = 0;
@@ -1874,7 +1941,8 @@ public final class KeyTimer implements ClientModInitializer {
 				if (lootTicks++ < 20 && (v.x * v.x + v.z * v.z > 0.0025 || !p.isOnGround())) {
 					return; // come to a stop first
 				}
-				lookAt(p, net.minecraft.util.math.Vec3d.ofCenter(lootTarget).add(0, -0.06, 0));
+				net.minecraft.util.math.Vec3d aim = lootAimPoint(client, lootTarget, p.getEyePos()); // from where you actually stopped
+				lookAt(p, aim != null ? aim : lootAim);
 				lootStage = L_CLICK; // click next tick, once the server has the new rotation
 			}
 			case L_CLICK -> {
@@ -1886,8 +1954,7 @@ public final class KeyTimer implements ClientModInitializer {
 					lootStage = L_OPEN;
 					lootTicks = 0;
 				} else {
-					markLooted(w, lootTarget, lootSkip); // something's in the way
-					lootStage = L_PLAN;
+					lootFailed(w); // something's in the way from here: try another spot
 				}
 			}
 			case L_OPEN -> {
@@ -1904,9 +1971,7 @@ public final class KeyTimer implements ClientModInitializer {
 						lootStage = L_AIM;
 						lootTicks = 0;
 					} else {
-						say(Text.literal("Key Timer: chest at " + lootTarget.toShortString() + " didn't open, skipping it").formatted(Formatting.YELLOW));
-						markLooted(w, lootTarget, lootSkip);
-						lootStage = L_PLAN;
+						lootFailed(w);
 					}
 				}
 			}
@@ -1939,6 +2004,7 @@ public final class KeyTimer implements ClientModInitializer {
 				}
 				markLooted(w, lootTarget, lootDone);
 				lootEmptied++;
+				lootEmptiedTotal++;
 				p.closeHandledScreen();
 				lootStage = L_PLAN;
 				lootDelay = 3;
@@ -2194,6 +2260,10 @@ public final class KeyTimer implements ClientModInitializer {
 		stop(null);
 		lootDone.clear();
 		lootSkip.clear();
+		lootBad.clear();
+		lootFails.clear();
+		lootRetried = false;
+		lootEmptiedTotal = 0;
 		lootFinished = false;
 		running = true;
 		stepIndex = firstStep - 1;
