@@ -1056,6 +1056,19 @@ public final class Printer implements ClientModInitializer {
 		return true;
 	}
 
+	/**
+	 * Placing {@code pos} won't wall you in: you're standing outside the walls of this layer (walls of
+	 * this layer count as built already, so placing one of them can't close you in from out there).
+	 */
+	private static boolean escapes(MinecraftClient client, World schem, BlockPos feet, BlockPos pos) {
+		if (!walk || pos.getY() < feet.getY() - 1 || pos.getY() > feet.getY() + 1) {
+			return true;
+		}
+		Grid g = currentGrid(client, schem);
+		int i = g.index(feet);
+		return i < 0 || g.out[i] || !hasOutside(g);
+	}
+
 	/** Normally only spots outside the build where nothing is going; when getting out, anywhere with room and floor. */
 	private static boolean walkOk(Grid g, int idx, boolean escape) {
 		return escape ? g.clear[idx] : g.stand[idx] && g.out[idx];
