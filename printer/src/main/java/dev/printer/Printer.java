@@ -144,6 +144,30 @@ public final class Printer implements ClientModInitializer {
 							return 1;
 						})))
 				.then(literal("off").executes(ctx -> setEnabled(false)))
+				.then(literal("fix")
+						.then(literal("on").executes(ctx -> {
+							fix = true;
+							breakCounts.clear();
+							ctx.getSource().sendFeedback(Text.literal("Printer breaks wrong blocks (best axe / pickaxe / shovel you have) and places the right ones").formatted(Formatting.GREEN));
+							return 1;
+						}))
+						.then(literal("off").executes(ctx -> {
+							fix = false;
+							stopBreaking(MinecraftClient.getInstance());
+							ctx.getSource().sendFeedback(Text.literal("Printer won't break anything").formatted(Formatting.YELLOW));
+							return 1;
+						})))
+				.then(literal("strict")
+						.then(literal("on").executes(ctx -> {
+							strict = true;
+							ctx.getSource().sendFeedback(Text.literal("Printer only places on faces it can see, like a player").formatted(Formatting.GREEN));
+							return 1;
+						}))
+						.then(literal("off").executes(ctx -> {
+							strict = false;
+							ctx.getSource().sendFeedback(Text.literal("Printer may also place on faces it can't see (only works on servers without anti-cheat)").formatted(Formatting.YELLOW));
+							return 1;
+						})))
 				.then(literal("speed").then(argument("perSecond", DoubleArgumentType.doubleArg(0.5, 20)).executes(ctx -> {
 					perSecond = DoubleArgumentType.getDouble(ctx, "perSecond");
 					ctx.getSource().sendFeedback(Text.literal("Printer speed: " + perSecond + " blocks/s").formatted(Formatting.GREEN));
@@ -166,7 +190,13 @@ public final class Printer implements ClientModInitializer {
 		MinecraftClient client = MinecraftClient.getInstance();
 		if (!on) {
 			stopWalking(client);
+			stopBreaking(client);
 			walkTarget = null;
+			walkPath.clear();
+		} else {
+			skipUntil.clear();
+			breakCounts.clear();
+			placeFails.clear();
 		}
 		if (client.player != null) {
 			client.player.sendMessage(Text.literal("Printer " + (on ? "ON" : "OFF")).formatted(on ? Formatting.GREEN : Formatting.RED), true);
@@ -205,6 +235,7 @@ public final class Printer implements ClientModInitializer {
 			if (walk) {
 				stopWalking(client);
 			}
+			stopBreaking(client);
 			return; // never place while a menu is open
 		}
 		World schem = schematicWorld();
@@ -215,7 +246,27 @@ public final class Printer implements ClientModInitializer {
 			finishPending(client);
 			return;
 		}
+		if (verifyPos != null && System.nanoTime() - verifyAt > 600_000_000L) {
+			if (client.world.getBlockState(verifyPos).getBlock() != verifyBlock) {
+				// the server didn't take it (out of reach for it, or something in the way): rest that spot after 2 misses
+				if (placeFails.merge(verifyPos, 1, Integer::sum) >= 2) {
+					skipUntil.put(verifyPos, System.nanoTime() + 30_000_000_000L);
+					placeFails.remove(verifyPos);
+				}
+			} else {
+				placeFails.remove(verifyPos);
+			}
+			verifyPos = null;
+		}
+		if (breakPos != null) {
+			tickBreak(client, schem);
+			return;
+		}
 		budget = Math.min(budget + perSecond / 20.0, 2);
+		if (budget >= 1 && fix && startBreak(client, schem)) {
+			budget -= 1;
+			return;
+		}
 		if (budget >= 1 && (fixSettings(client, schem) || placeOne(client, schem))) {
 			budget -= 1;
 		}
@@ -280,6 +331,10 @@ public final class Printer implements ClientModInitializer {
 		int tries = 0;
 		for (Missing miss : findMissing(client, schem, range, (int) Math.ceil(range) + 2, (int) Math.ceil(range) + 2)) {
 			BlockPos pos = miss.pos();
+			Long rest = skipUntil.get(pos);
+			if (rest != null && rest > System.nanoTime()) {
+				continue; // tried and failed recently
+			}
 			if (p.getBoundingBox().intersects(new net.minecraft.util.math.Box(pos)) && !isHalfSlabToDouble(client.world.getBlockState(pos), miss.want())) {
 				continue; // would place it inside yourself
 			}
@@ -307,6 +362,7 @@ public final class Printer implements ClientModInitializer {
 			}
 			// turn to face the right way now; the click happens next tick, after the game has sent the
 			// new direction to the server the normal way (so the server places it facing the same way)
+			verifyWant = miss.want().getBlock();
 			pending = new Pending(how, pos, p.getYaw(), p.getPitch());
 			p.setYaw(how.yaw);
 			p.setPitch(how.pitch);
@@ -338,6 +394,7 @@ public final class Printer implements ClientModInitializer {
 	}
 
 	private static Pending pending;
+	private static Block verifyWant;
 
 	private static void finishPending(MinecraftClient client) {
 		Pending pd = pending;
@@ -348,6 +405,9 @@ public final class Printer implements ClientModInitializer {
 		client.getNetworkHandler().sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(pd.how.yaw, pd.how.pitch, p.isOnGround(), p.horizontalCollision));
 		client.interactionManager.interactBlock(p, Hand.MAIN_HAND, pd.how.hit);
 		p.swingHand(Hand.MAIN_HAND);
+		verifyPos = pd.pos;
+		verifyBlock = verifyWant;
+		verifyAt = System.nanoTime();
 		p.setYaw(pd.backYaw);
 		p.setPitch(pd.backPitch);
 		p.setHeadYaw(pd.backYaw);
@@ -441,6 +501,9 @@ public final class Printer implements ClientModInitializer {
 					if (have != want && (have.isReplaceable() || isHalfSlabToDouble(have, want))) {
 						return true;
 					}
+					if (fix && wrongToFix(client, schem, m)) {
+						return true;
+					}
 				}
 			}
 		}
@@ -504,6 +567,16 @@ public final class Printer implements ClientModInitializer {
 	private static double walkBest;
 	private static final java.util.Map<BlockPos, Long> skipUntil = new java.util.HashMap<>();
 	private static int walkScanTicks;
+	private static final java.util.List<Vec3d> walkPath = new java.util.ArrayList<>();
+	private static int walkIdx, walkRepaths;
+	private static long reachSince;
+	/** Only place the way a real player could (a face you can see, looking at it). */
+	private static boolean strict = true;
+	/** The last placement, checked a moment later: if it didn't appear, that spot is given a rest. */
+	private static BlockPos verifyPos;
+	private static Block verifyBlock;
+	private static long verifyAt;
+	private static final java.util.Map<BlockPos, Integer> placeFails = new java.util.HashMap<>();
 	private static long lastMessageAt;
 
 	private static void setWalkKeys(MinecraftClient client, boolean forward, boolean jump) {
@@ -512,17 +585,19 @@ public final class Printer implements ClientModInitializer {
 	}
 
 	/**
-	 * When nothing is left within reach, walk towards the nearest block that can be placed next
-	 * (lowest first): face it, walk, hop up single steps, never off a drop of more than one block.
+	 * When nothing is left within reach, walk to a spot from which the nearest placeable block (or a
+	 * wrong block to break) is in reach. Walks a path on the level you're on: never jumps, never
+	 * climbs onto walls, never steps off an edge and never stands where a block still has to go.
 	 */
 	private static void walkTick(MinecraftClient client, World schem) {
 		ClientPlayerEntity p = client.player;
 		long now = System.nanoTime();
-		if (now - lastPlacedAt < 600_000_000L) {
-			stopWalking(client); // still placing here
+		if (now - lastPlacedAt < 600_000_000L || breakPos != null) {
+			stopWalking(client); // still working here
+			reachSince = 0;
 			return;
 		}
-		if (walkTarget == null || ++walkScanTicks >= 10) {
+		if (walkTarget == null || ++walkScanTicks >= 20) {
 			walkScanTicks = 0;
 			BlockPos old = walkTarget;
 			walkTarget = null;
@@ -539,8 +614,12 @@ public final class Printer implements ClientModInitializer {
 				walkTarget = miss.pos();
 				break;
 			}
+			if (walkTarget == null && fix) {
+				walkTarget = nearestWrong(client, schem, 32, now);
+			}
 			if (walkTarget == null) {
 				stopWalking(client);
+				walkPath.clear();
 				if (now - lastMessageAt > 10_000_000_000L) {
 					lastMessageAt = now;
 					p.sendMessage(Text.literal("Printer: nothing left I can reach from the ground (done, out of blocks, or blocks too high)")
@@ -552,40 +631,368 @@ public final class Printer implements ClientModInitializer {
 				walkSince = now;
 				walkBest = Double.MAX_VALUE;
 				walkBestAt = now;
+				walkRepaths = 0;
+				reachSince = 0;
+				if (!makeWalkPath(client, schem, walkTarget)) {
+					giveUpTarget(client, now);
+					return;
+				}
 			}
 		}
 		Vec3d target = Vec3d.ofCenter(walkTarget);
-		double dist = p.getEyePos().distanceTo(target);
-		if (dist <= range - 0.7) {
-			stopWalking(client); // in reach: the placer takes over
+		if (p.getEyePos().distanceTo(target) <= range - 0.7) {
+			stopWalking(client); // in reach: the placer / breaker takes over
+			if (reachSince == 0) {
+				reachSince = now;
+			} else if (now - reachSince > 2_500_000_000L && lastPlacedAt < reachSince) {
+				giveUpTarget(client, now); // in reach but it can't be placed from here (no face it can see)
+			}
 			return;
 		}
-		if (dist < walkBest - 0.2) {
-			walkBest = dist;
+		reachSince = 0;
+		if (walkIdx >= walkPath.size()) {
+			if (!makeWalkPath(client, schem, walkTarget)) {
+				giveUpTarget(client, now);
+			}
+			return;
+		}
+		Vec3d wp = walkPath.get(walkIdx);
+		double dx = wp.x - p.getX(), dz = wp.z - p.getZ();
+		double d = Math.sqrt(dx * dx + dz * dz);
+		if (d < walkBest - 0.1) {
+			walkBest = d;
 			walkBestAt = now;
 		}
-		if (now - walkBestAt > 4_000_000_000L || now - walkSince > 40_000_000_000L) {
-			skipUntil.put(walkTarget, now + 30_000_000_000L); // can't get there: try others for a while
-			walkTarget = null;
-			stopWalking(client);
+		if (d < (walkIdx == walkPath.size() - 1 ? 0.3 : 0.45)) {
+			walkIdx++;
+			walkBest = Double.MAX_VALUE;
+			walkBestAt = now;
+			if (walkIdx >= walkPath.size()) {
+				stopWalking(client);
+			}
 			return;
 		}
-		double dx = target.x - p.getX(), dz = target.z - p.getZ();
+		if (now - walkBestAt > 3_000_000_000L || now - walkSince > 60_000_000_000L) {
+			if (++walkRepaths <= 1 && now - walkSince < 60_000_000_000L && makeWalkPath(client, schem, walkTarget)) {
+				walkBestAt = now;
+				return;
+			}
+			giveUpTarget(client, now);
+			return;
+		}
 		float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
 		p.setYaw(yaw);
 		p.setHeadYaw(yaw);
-		// don't walk off a drop: the ground one step ahead and the block below it must not both be air
-		Vec3d ahead = new Vec3d(p.getX() - Math.sin(Math.toRadians(yaw)) * 0.8, p.getY(), p.getZ() + Math.cos(Math.toRadians(yaw)) * 0.8);
-		BlockPos aheadFeet = BlockPos.ofFloored(ahead);
-		boolean drop = client.world.getBlockState(aheadFeet.down()).isAir() && client.world.getBlockState(aheadFeet.down(2)).isAir()
-				&& client.world.getBlockState(aheadFeet).isAir();
-		if (drop) {
-			skipUntil.put(walkTarget, now + 30_000_000_000L);
-			walkTarget = null;
-			stopWalking(client);
+		// slow down for the last waypoint so you don't slide past it
+		boolean go = walkIdx < walkPath.size() - 1 || d > 0.6 || p.getVelocity().horizontalLength() < 0.08;
+		setWalkKeys(client, go, false);
+	}
+
+	private static void giveUpTarget(MinecraftClient client, long now) {
+		skipUntil.put(walkTarget, now + 30_000_000_000L); // can't get there / place it: try others for a while
+		walkTarget = null;
+		walkPath.clear();
+		reachSince = 0;
+		stopWalking(client);
+	}
+
+	/** Somewhere you can stand: room for your body, solid ground, and not where the schematic still wants a block. */
+	private static boolean standable(MinecraftClient client, World schem, BlockPos feet) {
+		World w = client.world;
+		BlockPos head = feet.up(), below = feet.down();
+		if (!w.getBlockState(feet).getCollisionShape(w, feet).isEmpty() || !w.getBlockState(head).getCollisionShape(w, head).isEmpty()
+				|| !w.getFluidState(feet).isEmpty()) {
+			return false;
+		}
+		BlockState under = w.getBlockState(below);
+		if (under.getCollisionShape(w, below).isEmpty() || !w.getFluidState(below).isEmpty()
+				|| under.getBlock() instanceof net.minecraft.block.FenceBlock || under.getBlock() instanceof net.minecraft.block.WallBlock) {
+			return false;
+		}
+		return schem.getBlockState(feet).isAir() && schem.getBlockState(head).isAir();
+	}
+
+	/**
+	 * Shortest flat path (8 directions, no corner cutting) to the nearest spot from which
+	 * {@code target} is within reach. False if there's no such spot near you.
+	 */
+	private static boolean makeWalkPath(MinecraftClient client, World schem, BlockPos target) {
+		ClientPlayerEntity p = client.player;
+		walkPath.clear();
+		walkIdx = 0;
+		int R = 34, size = 2 * R + 1;
+		BlockPos feet = p.getBlockPos();
+		int x0 = feet.getX() - R, z0 = feet.getZ() - R, y = feet.getY();
+		byte[] ok = new byte[size * size]; // 0 unknown, 1 ok, 2 blocked
+		double[] dist = new double[size * size];
+		int[] prev = new int[size * size];
+		java.util.Arrays.fill(dist, Double.MAX_VALUE);
+		int start = R * size + R;
+		dist[start] = 0;
+		prev[start] = -1;
+		ok[start] = 1;
+		Vec3d tc = Vec3d.ofCenter(target);
+		double reach = range - 0.8;
+		java.util.PriorityQueue<double[]> q = new java.util.PriorityQueue<>((a, b) -> Double.compare(a[0], b[0]));
+		q.add(new double[] {0, start});
+		int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+		BlockPos.Mutable m = new BlockPos.Mutable();
+		int goal = -1, pops = 0;
+		while (!q.isEmpty() && pops++ < 20000) {
+			double[] cur = q.poll();
+			int c = (int) cur[1];
+			if (cur[0] > dist[c]) {
+				continue;
+			}
+			int ci = c / size, ck = c % size;
+			double ex = x0 + ci + 0.5, ez = z0 + ck + 0.5;
+			if (tc.squaredDistanceTo(ex, y + 1.62, ez) <= reach * reach
+					&& !new net.minecraft.util.math.Box(x0 + ci + 0.2, y, z0 + ck + 0.2, x0 + ci + 0.8, y + 1.8, z0 + ck + 0.8).intersects(new net.minecraft.util.math.Box(target))) {
+				goal = c;
+				break;
+			}
+			for (int[] d : dirs) {
+				int ni = ci + d[0], nk = ck + d[1];
+				if (ni < 0 || nk < 0 || ni >= size || nk >= size) {
+					continue;
+				}
+				if (!cellOk(client, schem, ok, m, x0, y, z0, size, ni, nk)) {
+					continue;
+				}
+				if (d[0] != 0 && d[1] != 0 && (!cellOk(client, schem, ok, m, x0, y, z0, size, ni, ck) || !cellOk(client, schem, ok, m, x0, y, z0, size, ci, nk))) {
+					continue; // don't cut corners
+				}
+				int n = ni * size + nk;
+				double nd = dist[c] + (d[0] != 0 && d[1] != 0 ? 1.4142 : 1.0);
+				if (nd < dist[n] - 1e-9) {
+					dist[n] = nd;
+					prev[n] = c;
+					q.add(new double[] {nd, n});
+				}
+			}
+		}
+		if (goal < 0) {
+			return false;
+		}
+		java.util.ArrayDeque<Vec3d> rev = new java.util.ArrayDeque<>();
+		for (int c = goal; c >= 0 && c != start; c = prev[c]) {
+			rev.addFirst(new Vec3d(x0 + c / size + 0.5, y, z0 + c % size + 0.5));
+		}
+		walkPath.addAll(rev);
+		return true;
+	}
+
+	private static boolean cellOk(MinecraftClient client, World schem, byte[] ok, BlockPos.Mutable m, int x0, int y, int z0, int size, int i, int k) {
+		int idx = i * size + k;
+		if (ok[idx] == 0) {
+			ok[idx] = standable(client, schem, m.set(x0 + i, y, z0 + k).toImmutable()) ? (byte) 1 : (byte) 2;
+		}
+		return ok[idx] == 1;
+	}
+
+	// ---------------------------------------------------------------- fixing mistakes: break wrong blocks
+
+	/** Break blocks that don't match the schematic (with the best axe / pickaxe / shovel you have). */
+	private static boolean fix = true;
+	private static BlockPos breakPos;
+	private static Direction breakSide;
+	private static Vec3d breakAim;
+	private static int breakTicks;
+	private static boolean breakStarted;
+	private static final java.util.Map<BlockPos, Integer> breakCounts = new java.util.HashMap<>();
+
+	/** A block is there, but not the one (or not facing the way) the schematic wants. */
+	private static boolean isWrong(BlockState have, BlockState want) {
+		if (want.isAir() || have.isAir() || have.isReplaceable() || !(want.getBlock().asItem() instanceof BlockItem)) {
+			return false;
+		}
+		if (have.getBlock() instanceof net.minecraft.block.FluidBlock) {
+			return false;
+		}
+		if (have.getBlock() != want.getBlock()) {
+			return true;
+		}
+		return !placementMatches(have, want) && !isHalfSlabToDouble(have, want);
+	}
+
+	private static boolean wrongToFix(MinecraftClient client, World schem, BlockPos pos) {
+		if (!inLayers(pos) || breakCounts.getOrDefault(pos, 0) >= 3) {
+			return false;
+		}
+		BlockState have = client.world.getBlockState(pos);
+		return isWrong(have, schem.getBlockState(pos)) && have.getHardness(client.world, pos) >= 0;
+	}
+
+	private static BlockPos nearestWrong(MinecraftClient client, World schem, int radius, long now) {
+		BlockPos feet = client.player.getBlockPos();
+		BlockPos best = null;
+		double bd = Double.MAX_VALUE;
+		BlockPos.Mutable m = new BlockPos.Mutable();
+		for (int dx = -radius; dx <= radius; dx++) {
+			for (int dz = -radius; dz <= radius; dz++) {
+				for (int dy = -2; dy <= 4; dy++) {
+					m.set(feet.getX() + dx, feet.getY() + dy, feet.getZ() + dz);
+					double d = dx * dx + dz * dz + dy * dy;
+					if (d >= bd || !wrongToFix(client, schem, m)) {
+						continue;
+					}
+					Long skip = skipUntil.get(m);
+					if (skip != null && skip > now) {
+						continue;
+					}
+					bd = d;
+					best = m.toImmutable();
+				}
+			}
+		}
+		return best;
+	}
+
+	/** A point on a face of {@code pos} you can see from your eyes, and that face; null if none. */
+	private static Object[] visibleFace(MinecraftClient client, BlockPos pos) {
+		ClientPlayerEntity p = client.player;
+		Vec3d eye = p.getEyePos();
+		double[] grid = {0.5, 0.25, 0.75};
+		for (Direction face : Direction.values()) {
+			Vec3d normal = new Vec3d(face.getOffsetX(), face.getOffsetY(), face.getOffsetZ());
+			if (eye.subtract(Vec3d.ofCenter(pos).add(normal.multiply(0.5))).dotProduct(normal) <= 0) {
+				continue;
+			}
+			for (double u : grid) {
+				for (double v : grid) {
+					Vec3d pt = facePoint(pos, face, u, v);
+					if (eye.distanceTo(pt) > range) {
+						continue;
+					}
+					BlockHitResult ray = client.world.raycast(new net.minecraft.world.RaycastContext(eye, pt.subtract(normal.multiply(0.05)),
+							net.minecraft.world.RaycastContext.ShapeType.OUTLINE, net.minecraft.world.RaycastContext.FluidHandling.NONE, p));
+					if (ray.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK && ray.getBlockPos().equals(pos)) {
+						return new Object[] {ray.getPos(), ray.getSide()};
+					}
+				}
+			}
+		}
+		return null;
+	}
+
+	/** Best tool in your inventory for this block (inventory index), or -1 if nothing beats your hand. */
+	private static int bestTool(ClientPlayerEntity p, BlockState st) {
+		var inv = p.getInventory();
+		int best = -1;
+		float bs = 1.0f;
+		for (int i = 0; i < 36; i++) {
+			ItemStack s = inv.getStack(i);
+			if (s.isEmpty()) {
+				continue;
+			}
+			float sp = s.getMiningSpeedMultiplier(st);
+			if (sp > bs || (sp == bs && best >= 0 && i == inv.getSelectedSlot())) {
+				bs = sp;
+				best = i;
+			}
+		}
+		return best;
+	}
+
+	/** Puts inventory slot {@code i} in your hand. True when it's already there. */
+	private static boolean holdSlot(MinecraftClient client, int i) {
+		ClientPlayerEntity p = client.player;
+		if (i < 9) {
+			if (p.getInventory().getSelectedSlot() != i) {
+				KeyBinding.onKeyPressed(InputUtil.fromTranslationKey(client.options.hotbarKeys[i].getBoundKeyTranslationKey()));
+				return false;
+			}
+			return true;
+		}
+		client.setScreen(new InventoryScreen(p));
+		client.interactionManager.clickSlot(p.playerScreenHandler.syncId, i, swapSlot, SlotActionType.SWAP, p);
+		closeInventoryIn = 2;
+		KeyBinding.onKeyPressed(InputUtil.fromTranslationKey(client.options.hotbarKeys[swapSlot].getBoundKeyTranslationKey()));
+		return false;
+	}
+
+	/** Finds a wrong block in reach, gets the right tool out and turns to it. True if busy with that. */
+	private static boolean startBreak(MinecraftClient client, World schem) {
+		ClientPlayerEntity p = client.player;
+		Vec3d eye = p.getEyePos();
+		int r = (int) Math.ceil(range);
+		BlockPos center = BlockPos.ofFloored(eye);
+		BlockPos.Mutable m = new BlockPos.Mutable();
+		long now = System.nanoTime();
+		for (int dy = r; dy >= -r; dy--) { // top first, so nothing is left hanging
+			for (int dx = -r; dx <= r; dx++) {
+				for (int dz = -r; dz <= r; dz++) {
+					m.set(center.getX() + dx, center.getY() + dy, center.getZ() + dz);
+					if (eye.squaredDistanceTo(Vec3d.ofCenter(m)) > range * range || !wrongToFix(client, schem, m)) {
+						continue;
+					}
+					Long skip = skipUntil.get(m);
+					if (skip != null && skip > now) {
+						continue;
+					}
+					BlockPos pos = m.toImmutable();
+					Object[] face = visibleFace(client, pos);
+					if (face == null) {
+						continue;
+					}
+					int tool = bestTool(p, client.world.getBlockState(pos));
+					if (tool >= 0 && !holdSlot(client, tool)) {
+						return true; // getting the tool out; start next tick
+					}
+					breakPos = pos;
+					breakAim = (Vec3d) face[0];
+					breakSide = (Direction) face[1];
+					breakTicks = 0;
+					breakStarted = false;
+					aimAt(p, breakAim); // start hitting next tick, once the server has the new direction
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static void aimAt(ClientPlayerEntity p, Vec3d pt) {
+		Vec3d to = pt.subtract(p.getEyePos());
+		float yaw = (float) Math.toDegrees(Math.atan2(-to.x, to.z));
+		float pitch = (float) -Math.toDegrees(Math.atan2(to.y, Math.sqrt(to.x * to.x + to.z * to.z)));
+		p.setYaw(yaw);
+		p.setHeadYaw(yaw);
+		p.setPitch(pitch);
+	}
+
+	private static void tickBreak(MinecraftClient client, World schem) {
+		ClientPlayerEntity p = client.player;
+		BlockState have = client.world.getBlockState(breakPos);
+		if (!isWrong(have, schem.getBlockState(breakPos))) {
+			breakPos = null; // gone (or fixed): the placer puts the right one in
+			lastPlacedAt = System.nanoTime();
 			return;
 		}
-		setWalkKeys(client, true, p.horizontalCollision && p.isOnGround());
+		if (++breakTicks > 300 || p.getEyePos().distanceTo(breakAim) > range + 0.5) {
+			client.interactionManager.cancelBlockBreaking();
+			breakCounts.merge(breakPos, 1, Integer::sum);
+			skipUntil.put(breakPos, System.nanoTime() + 30_000_000_000L);
+			breakPos = null;
+			return;
+		}
+		aimAt(p, breakAim);
+		if (!breakStarted) {
+			client.interactionManager.attackBlock(breakPos, breakSide);
+			breakStarted = true;
+			breakCounts.merge(breakPos, 1, Integer::sum);
+		} else {
+			client.interactionManager.updateBlockBreakingProgress(breakPos, breakSide);
+		}
+		p.swingHand(Hand.MAIN_HAND);
+		lastPlacedAt = System.nanoTime();
+	}
+
+	private static void stopBreaking(MinecraftClient client) {
+		if (breakPos != null && client.interactionManager != null) {
+			client.interactionManager.cancelBlockBreaking();
+		}
+		breakPos = null;
 	}
 
 	private static void stopWalking(MinecraftClient client) {
@@ -693,7 +1100,7 @@ public final class Printer implements ClientModInitializer {
 				}
 			}
 			// Otherwise: any way that gives the right facing (works on servers that don't check where you look)
-			for (Direction d : Direction.values()) {
+			for (Direction d : strict ? new Direction[0] : Direction.values()) {
 				BlockPos neighbor = pos.offset(d);
 				BlockState ns = client.world.getBlockState(neighbor);
 				if (ns.isReplaceable() || ns.isAir()) {
