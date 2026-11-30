@@ -79,6 +79,7 @@ public final class Printer implements ClientModInitializer {
 						.then(literal("all").executes(ctx -> {
 							layerMin = Integer.MIN_VALUE;
 							layerMax = Integer.MAX_VALUE;
+							layerStep = 0;
 							ctx.getSource().sendFeedback(Text.literal("Printer builds every layer").formatted(Formatting.GREEN));
 							return 1;
 						}))
@@ -86,12 +87,14 @@ public final class Printer implements ClientModInitializer {
 							int y = MinecraftClient.getInstance().player.getBlockPos().getY();
 							layerMin = y;
 							layerMax = y;
+							layerStep = 0;
 							ctx.getSource().sendFeedback(Text.literal("Printer builds only Y " + y + " (the level your feet are at)").formatted(Formatting.GREEN));
 							return 1;
 						}))
 						.then(argument("from", IntegerArgumentType.integer(-64, 320))
 								.executes(ctx -> {
 									layerMin = layerMax = IntegerArgumentType.getInteger(ctx, "from");
+									layerStep = 0;
 									ctx.getSource().sendFeedback(Text.literal("Printer builds only Y " + layerMin).formatted(Formatting.GREEN));
 									return 1;
 								})
@@ -99,9 +102,24 @@ public final class Printer implements ClientModInitializer {
 									int a = IntegerArgumentType.getInteger(ctx, "from"), b = IntegerArgumentType.getInteger(ctx, "to");
 									layerMin = Math.min(a, b);
 									layerMax = Math.max(a, b);
+									layerStep = 0;
 									ctx.getSource().sendFeedback(Text.literal("Printer builds Y " + layerMin + " to " + layerMax).formatted(Formatting.GREEN));
 									return 1;
-								}))))
+								})
+										// "layers 76 100 step 2": 76-77, then 78-79 once those are done, ... up to 100
+										.then(literal("step").then(argument("size", IntegerArgumentType.integer(1, 64)).executes(ctx -> {
+											int a = IntegerArgumentType.getInteger(ctx, "from"), b = IntegerArgumentType.getInteger(ctx, "to");
+											layerStep = IntegerArgumentType.getInteger(ctx, "size");
+											layerEnd = Math.max(a, b);
+											layerMin = Math.min(a, b);
+											layerMax = Math.min(layerMin + layerStep - 1, layerEnd);
+											layerEmptyChecks = 0;
+											ctx.getSource().sendFeedback(Text.literal("Printer builds Y " + layerMin + " to " + layerMax + " first, then moves up "
+													+ layerStep + " at a time until Y " + layerEnd + " is done").formatted(Formatting.GREEN));
+											return 1;
+										})))))
+						.then(literal("next").executes(ctx -> shiftLayers(ctx.getSource(), 1)))
+						.then(literal("back").executes(ctx -> shiftLayers(ctx.getSource(), -1))))
 				.then(literal("sneak")
 						.then(literal("on").executes(ctx -> {
 							sneak = true;
@@ -204,6 +222,7 @@ public final class Printer implements ClientModInitializer {
 		if (walk) {
 			walkTick(client, schem);
 		}
+		layerStepTick(client, schem);
 	}
 
 	/** A missing block of the schematic. */
@@ -388,6 +407,72 @@ public final class Printer implements ClientModInitializer {
 
 	/** Only build these Y levels (inclusive); MIN/MAX_VALUE = everything. */
 	private static int layerMin = Integer.MIN_VALUE, layerMax = Integer.MAX_VALUE;
+
+	/** Building in batches: how many layers at a time (0 = off) and the top layer to stop after. */
+	private static int layerStep, layerEnd, layerEmptyChecks, layerCheckTicks;
+
+	/** Moves the layer range up (1) or down (-1) by its own height. */
+	private static int shiftLayers(net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource src, int dir) {
+		if (layerMin == Integer.MIN_VALUE) {
+			src.sendError(Text.literal("Pick some layers first, e.g. /printer layers 76 77"));
+			return 0;
+		}
+		int h = layerMax - layerMin + 1;
+		layerMin += dir * h;
+		layerMax += dir * h;
+		layerEmptyChecks = 0;
+		src.sendFeedback(Text.literal("Printer builds Y " + layerMin + " to " + layerMax).formatted(Formatting.GREEN));
+		return 1;
+	}
+
+	/** True if a block of the current layers near you (40 blocks sideways) still needs placing. */
+	private static boolean layersHaveMissing(MinecraftClient client, World schem) {
+		BlockPos feet = client.player.getBlockPos();
+		BlockPos.Mutable m = new BlockPos.Mutable();
+		for (int y = layerMin; y <= layerMax; y++) {
+			for (int dx = -40; dx <= 40; dx++) {
+				for (int dz = -40; dz <= 40; dz++) {
+					m.set(feet.getX() + dx, y, feet.getZ() + dz);
+					BlockState want = schem.getBlockState(m);
+					if (want.isAir() || !(want.getBlock().asItem() instanceof BlockItem)) {
+						continue;
+					}
+					BlockState have = client.world.getBlockState(m);
+					if (have != want && (have.isReplaceable() || isHalfSlabToDouble(have, want))) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	/** Batches: once the current layers are finished, move up to the next ones. */
+	private static void layerStepTick(MinecraftClient client, World schem) {
+		if (layerStep <= 0 || ++layerCheckTicks < 40) {
+			return;
+		}
+		layerCheckTicks = 0;
+		if (layersHaveMissing(client, schem)) {
+			layerEmptyChecks = 0;
+			return;
+		}
+		if (++layerEmptyChecks < 2) {
+			return; // make sure (the last blocks may still be on their way to the server)
+		}
+		layerEmptyChecks = 0;
+		int done = layerMax;
+		if (layerMax >= layerEnd) {
+			layerStep = 0;
+			client.player.sendMessage(Text.literal("Printer: finished every layer up to Y " + done).formatted(Formatting.GREEN), false);
+			setEnabled(false);
+			return;
+		}
+		layerMin = layerMax + 1;
+		layerMax = Math.min(layerMin + layerStep - 1, layerEnd);
+		client.player.sendMessage(Text.literal("Printer: Y " + (layerMin - layerStep) + "-" + done + " done, now building Y " + layerMin + " to " + layerMax)
+				.formatted(Formatting.GREEN), false);
+	}
 
 	private static boolean inLayers(BlockPos p) {
 		return p.getY() >= layerMin && p.getY() <= layerMax;

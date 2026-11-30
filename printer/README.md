@@ -14,6 +14,8 @@ Places the blocks of the schematic you've loaded and placed in **Litematica**, a
 /printer range 4.5      how far it reaches
 /printer slot 9         hotbar slot items from the inventory are swapped into
 /printer layers 64 70   only build Y 64 to 70 (one number = one layer, "here" = your feet, "all" = everything)
+/printer layers 76 100 step 2   build in batches: Y 76-77, then 78-79 once those are finished, ... up to 100, then turn off
+/printer layers next | back     move the current layer range up or down by its own height
 ```
 It never breaks blocks: anything already in the way is left alone.
 
