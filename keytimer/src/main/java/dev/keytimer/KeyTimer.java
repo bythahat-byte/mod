@@ -633,6 +633,17 @@ public final class KeyTimer implements ClientModInitializer {
 			tickWalk(client, now);
 			return;
 		}
+		if (looting) {
+			tickLoot(client, now);
+			return;
+		}
+		if (useHit != null) {
+			client.interactionManager.interactBlock(client.player, net.minecraft.util.Hand.MAIN_HAND, useHit);
+			client.player.swingHand(net.minecraft.util.Hand.MAIN_HAND);
+			useHit = null;
+			nextStepAt = now + useWaitNanos;
+			return;
+		}
 		if (mining) {
 			tickMine(client, now);
 			return;
@@ -750,6 +761,62 @@ public final class KeyTimer implements ClientModInitializer {
 			mining = true;
 			say(Text.literal("Key Timer: mining " + (mxX - mnX + 1) + " x " + (mxY - mnY + 1) + " x " + (mxZ - mnZ + 1)
 					+ " (" + mineTotal + " blocks), top layer first").formatted(Formatting.GREEN));
+			return;
+		}
+		if ("loot".equals(step.action)) {
+			stepIndex++;
+			lootMatches = itemMatcher(step.item);
+			lootWaitNanos = (long) (step.waitSeconds * 1_000_000_000L);
+			if (lootMatches == null || step.mineX1 == null) {
+				nextStepAt = now + lootWaitNanos;
+				return;
+			}
+			lbX = Math.min(step.mineX1, step.mineX2);
+			ubX = Math.max(step.mineX1, step.mineX2);
+			lbY = Math.min(step.mineY1, step.mineY2);
+			ubY = Math.max(step.mineY1, step.mineY2);
+			lbZ = Math.min(step.mineZ1, step.mineZ2);
+			ubZ = Math.max(step.mineZ1, step.mineZ2);
+			lootName = step.item.replace("name:", "").replace("|", " / ");
+			lootHome = client.player.getBlockPos().toImmutable();
+			lootStage = L_PLAN;
+			lootDelay = 0;
+			lootEmptied = 0;
+			lootFull = false;
+			looting = true;
+			return;
+		}
+		if ("loopto".equals(step.action)) {
+			if (!lootFinished && step.stacks >= 1 && step.stacks <= config.steps.size()) {
+				stepIndex = step.stacks - 1;
+			} else {
+				stepIndex++;
+			}
+			nextStepAt = now + (long) (step.waitSeconds * 1_000_000_000L);
+			return;
+		}
+		if ("useat".equals(step.action)) {
+			stepIndex++;
+			net.minecraft.util.math.BlockPos bp = new net.minecraft.util.math.BlockPos(step.mineX1, step.mineY1, step.mineZ1);
+			net.minecraft.block.BlockState st = client.world.getBlockState(bp);
+			net.minecraft.util.shape.VoxelShape shape = st.getOutlineShape(client.world, bp);
+			net.minecraft.util.math.Vec3d c = shape.isEmpty() ? net.minecraft.util.math.Vec3d.ofCenter(bp)
+					: shape.getBoundingBox().getCenter().add(bp.getX(), bp.getY(), bp.getZ());
+			net.minecraft.util.math.Vec3d eye = client.player.getEyePos();
+			useWaitNanos = (long) (step.waitSeconds * 1_000_000_000L);
+			if (eye.distanceTo(c) > client.player.getBlockInteractionRange()) {
+				say(Text.literal("Key Timer: " + bp.toShortString() + " is too far away to click").formatted(Formatting.YELLOW));
+				nextStepAt = now + useWaitNanos;
+				return;
+			}
+			lookAt(client.player, c);
+			double ddx = eye.x - c.x, ddy = eye.y - c.y, ddz = eye.z - c.z;
+			net.minecraft.util.math.Direction side = Math.abs(ddy) >= Math.abs(ddx) && Math.abs(ddy) >= Math.abs(ddz)
+					? (ddy > 0 ? net.minecraft.util.math.Direction.UP : net.minecraft.util.math.Direction.DOWN)
+					: Math.abs(ddx) >= Math.abs(ddz) ? (ddx > 0 ? net.minecraft.util.math.Direction.EAST : net.minecraft.util.math.Direction.WEST)
+					: (ddz > 0 ? net.minecraft.util.math.Direction.SOUTH : net.minecraft.util.math.Direction.NORTH);
+			useHit = new net.minecraft.util.hit.BlockHitResult(c, side, bp, false); // clicked next tick, after turning
+			nextStepAt = Long.MAX_VALUE;
 			return;
 		}
 		if ("walkto".equals(step.action)) {
@@ -1472,6 +1539,419 @@ public final class KeyTimer implements ClientModInitializer {
 		setWalkKeys(client, w, a, s, d);
 	}
 
+	// ---------------------------------------------------------------- loot: empty every chest in a box
+
+	private static boolean looting;
+	/** Chests (both halves) emptied this run, and ones that couldn't be reached. Cleared by /keytimer start. */
+	private static final java.util.Set<net.minecraft.util.math.BlockPos> lootDone = new java.util.HashSet<>();
+	private static final java.util.Set<net.minecraft.util.math.BlockPos> lootSkip = new java.util.HashSet<>();
+	/** Set once a loot step finds no chest left to empty (loopto then stops looping). */
+	private static boolean lootFinished;
+	private static java.util.function.Predicate<net.minecraft.item.ItemStack> lootMatches;
+	private static String lootName = "";
+	private static int lbX, lbY, lbZ, ubX, ubY, ubZ;
+	private static net.minecraft.util.math.BlockPos lootTarget, lootHome;
+	private static final List<double[]> lootPath = new ArrayList<>();
+	private static int lootPathIndex;
+	private static final int L_PLAN = 0, L_WALK = 1, L_AIM = 2, L_CLICK = 3, L_OPEN = 4, L_TAKE = 5, L_HOME = 6;
+	private static int lootStage, lootTicks, lootTries, lootTaken, lootScans, lootClicks, lootDelay, lootEmptied;
+	private static boolean lootFull;
+	private static double lootBest;
+	private static long lootBestAt, lootWaitNanos;
+	/** useat: the click to make on the next tick (after turning to face the block). */
+	private static net.minecraft.util.hit.BlockHitResult useHit;
+	private static long useWaitNanos;
+
+	private static boolean isChest(net.minecraft.block.BlockState st) {
+		return st.getBlock() instanceof net.minecraft.block.ChestBlock;
+	}
+
+	private static net.minecraft.util.math.BlockPos otherHalf(net.minecraft.block.BlockState st, net.minecraft.util.math.BlockPos p) {
+		if (!isChest(st)) {
+			return null;
+		}
+		net.minecraft.block.enums.ChestType t = st.get(net.minecraft.block.ChestBlock.CHEST_TYPE);
+		if (t == net.minecraft.block.enums.ChestType.SINGLE) {
+			return null;
+		}
+		net.minecraft.util.math.Direction f = st.get(net.minecraft.block.ChestBlock.FACING);
+		return p.offset(t == net.minecraft.block.enums.ChestType.LEFT ? f.rotateYClockwise() : f.rotateYCounterclockwise());
+	}
+
+	private static void markLooted(net.minecraft.client.world.ClientWorld world, net.minecraft.util.math.BlockPos p, java.util.Set<net.minecraft.util.math.BlockPos> set) {
+		set.add(p.toImmutable());
+		net.minecraft.util.math.BlockPos o = otherHalf(world.getBlockState(p), p);
+		if (o != null) {
+			set.add(o.toImmutable());
+		}
+	}
+
+	private static boolean inLootBox(net.minecraft.util.math.BlockPos p) {
+		return p.getX() >= lbX && p.getX() <= ubX && p.getY() >= lbY && p.getY() <= ubY && p.getZ() >= lbZ && p.getZ() <= ubZ;
+	}
+
+	/** Room in the hotbar + inventory for {@code st} (or, with null, for any more of the loot item). */
+	private static boolean lootRoom(net.minecraft.entity.player.PlayerInventory inv, net.minecraft.item.ItemStack st) {
+		for (int i = 0; i < 36; i++) {
+			net.minecraft.item.ItemStack s = inv.getStack(i);
+			if (s.isEmpty()) {
+				return true;
+			}
+			if (s.getCount() < s.getMaxCount() && (st == null ? lootMatches.test(s) : net.minecraft.item.ItemStack.areItemsAndComponentsEqual(s, st))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static void lookAt(ClientPlayerEntity p, net.minecraft.util.math.Vec3d t) {
+		net.minecraft.util.math.Vec3d eye = p.getEyePos();
+		double dx = t.x - eye.x, dy = t.y - eye.y, dz = t.z - eye.z;
+		float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+		float pitch = (float) -Math.toDegrees(Math.atan2(dy, Math.hypot(dx, dz)));
+		p.setYaw(yaw);
+		p.setHeadYaw(yaw);
+		p.setPitch(Math.max(-90f, Math.min(90f, pitch)));
+	}
+
+	private static boolean walkable(net.minecraft.client.world.ClientWorld w, int x, int y, int z) {
+		net.minecraft.util.math.BlockPos feet = new net.minecraft.util.math.BlockPos(x, y, z);
+		net.minecraft.util.math.BlockPos head = feet.up(), below = feet.down();
+		return w.getBlockState(feet).getCollisionShape(w, feet).isEmpty() && w.getFluidState(feet).isEmpty()
+				&& w.getBlockState(head).getCollisionShape(w, head).isEmpty()
+				&& !w.getBlockState(below).getCollisionShape(w, below).isEmpty();
+	}
+
+	/**
+	 * Shortest walking distance (8 directions, no corner cutting) from the player to every floor
+	 * block around the box, on the player's level. Returns [distances, previous cell] by cell index.
+	 */
+	private static Object[] lootDistances(MinecraftClient client) {
+		net.minecraft.client.world.ClientWorld w = client.world;
+		int x0 = lbX - 3, z0 = lbZ - 3, sx = ubX - lbX + 7, sz = ubZ - lbZ + 7;
+		int y = (int) Math.floor(client.player.getY() + 0.01);
+		boolean[] ok = new boolean[sx * sz];
+		for (int i = 0; i < sx; i++) {
+			for (int k = 0; k < sz; k++) {
+				ok[i * sz + k] = walkable(w, x0 + i, y, z0 + k);
+			}
+		}
+		double[] dist = new double[sx * sz];
+		int[] prev = new int[sx * sz];
+		java.util.Arrays.fill(dist, Double.MAX_VALUE);
+		java.util.Arrays.fill(prev, -1);
+		int pi = (int) Math.floor(client.player.getX()) - x0, pk = (int) Math.floor(client.player.getZ()) - z0;
+		if (pi < 0 || pk < 0 || pi >= sx || pk >= sz) {
+			return new Object[] {dist, prev, x0, z0, sx, sz, y};
+		}
+		int start = pi * sz + pk;
+		ok[start] = true;
+		dist[start] = 0;
+		java.util.PriorityQueue<double[]> q = new java.util.PriorityQueue<>((a, b) -> Double.compare(a[0], b[0]));
+		q.add(new double[] {0, start});
+		int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+		while (!q.isEmpty()) {
+			double[] cur = q.poll();
+			int c = (int) cur[1];
+			if (cur[0] > dist[c]) {
+				continue;
+			}
+			int ci = c / sz, ck = c % sz;
+			for (int[] d : dirs) {
+				int ni = ci + d[0], nk = ck + d[1];
+				if (ni < 0 || nk < 0 || ni >= sx || nk >= sz || !ok[ni * sz + nk]) {
+					continue;
+				}
+				if (d[0] != 0 && d[1] != 0 && (!ok[ni * sz + ck] || !ok[ci * sz + nk])) {
+					continue; // don't cut corners
+				}
+				double nd = dist[c] + (d[0] != 0 && d[1] != 0 ? 1.4142 : 1.0);
+				int n = ni * sz + nk;
+				if (nd < dist[n] - 1e-9) {
+					dist[n] = nd;
+					prev[n] = c;
+					q.add(new double[] {nd, n});
+				}
+			}
+		}
+		return new Object[] {dist, prev, x0, z0, sx, sz, y};
+	}
+
+	/** Fills lootPath with block centres from the player to cell {@code target}. */
+	private static void lootMakePath(Object[] g, int target) {
+		int[] prev = (int[]) g[1];
+		int x0 = (int) g[2], z0 = (int) g[3], sz = (int) g[5];
+		java.util.ArrayDeque<double[]> rev = new java.util.ArrayDeque<>();
+		for (int c = target; c >= 0; c = prev[c]) {
+			rev.addFirst(new double[] {x0 + c / sz + 0.5, z0 + c % sz + 0.5});
+		}
+		lootPath.clear();
+		lootPath.addAll(rev);
+		if (lootPath.size() > 1) {
+			lootPath.remove(0); // the block you're already in
+		}
+		lootPathIndex = 0;
+	}
+
+	/** Picks the chest that's quickest to get within reach of, and the path there. False if none is left. */
+	private static boolean lootPlan(MinecraftClient client) {
+		net.minecraft.client.world.ClientWorld w = client.world;
+		Object[] g = lootDistances(client);
+		double[] dist = (double[]) g[0];
+		int x0 = (int) g[2], z0 = (int) g[3], sx = (int) g[4], sz = (int) g[5], y = (int) g[6];
+		double reach = Math.min(4.5, client.player.getBlockInteractionRange()) - 0.6;
+		double best = Double.MAX_VALUE;
+		int bestCell = -1;
+		net.minecraft.util.math.BlockPos bestChest = null;
+		net.minecraft.util.math.BlockPos.Mutable m = new net.minecraft.util.math.BlockPos.Mutable();
+		for (int cx = lbX; cx <= ubX; cx++) {
+			for (int cy = lbY; cy <= ubY; cy++) {
+				for (int cz = lbZ; cz <= ubZ; cz++) {
+					m.set(cx, cy, cz);
+					if (lootDone.contains(m) || lootSkip.contains(m) || !isChest(w.getBlockState(m))) {
+						continue;
+					}
+					// reachable floor blocks near this chest
+					int r = (int) Math.ceil(reach) + 1;
+					for (int i = Math.max(0, cx - x0 - r); i <= Math.min(sx - 1, cx - x0 + r); i++) {
+						for (int k = Math.max(0, cz - z0 - r); k <= Math.min(sz - 1, cz - z0 + r); k++) {
+							double d = dist[i * sz + k];
+							if (d == Double.MAX_VALUE || d > best) {
+								continue;
+							}
+							double ex = x0 + i + 0.5, ey = y + 1.62, ez = z0 + k + 0.5;
+							double nx = Math.max(cx, Math.min(cx + 1, ex)) - ex;
+							double ny = Math.max(cy, Math.min(cy + 0.875, ey)) - ey;
+							double nz = Math.max(cz, Math.min(cz + 1, ez)) - ez;
+							double reachDist = Math.sqrt(nx * nx + ny * ny + nz * nz);
+							if (reachDist > reach) {
+								continue;
+							}
+							double cost = d + reachDist * 0.01 + cy * 0.001; // nearest first; at one spot, closest chest first
+							if (cost < best) {
+								best = cost;
+								bestCell = i * sz + k;
+								bestChest = m.toImmutable();
+							}
+						}
+					}
+				}
+			}
+		}
+		if (bestChest == null) {
+			return false;
+		}
+		lootTarget = bestChest;
+		lootMakePath(g, bestCell);
+		return true;
+	}
+
+	/** Walks along lootPath. Returns 1 while walking, 0 when there, -1 when stuck. */
+	private static int lootWalk(MinecraftClient client, long now) {
+		ClientPlayerEntity p = client.player;
+		if (lootPathIndex >= lootPath.size()) {
+			setWalkKeys(client, false, false, false, false);
+			return 0;
+		}
+		double[] t = lootPath.get(lootPathIndex);
+		boolean last = lootPathIndex == lootPath.size() - 1;
+		double x = p.getX(), z = p.getZ();
+		double dist = Math.hypot(t[0] - x, t[1] - z);
+		net.minecraft.util.math.Vec3d v = p.getVelocity();
+		if (dist < lootBest - 0.05) {
+			lootBest = dist;
+			lootBestAt = now;
+		}
+		if (!last && dist < 0.5) {
+			lootPathIndex++;
+			lootBest = Double.MAX_VALUE;
+			lootBestAt = now;
+			return 1;
+		}
+		if (last && dist < 0.3 && v.x * v.x + v.z * v.z < 0.0009) {
+			setWalkKeys(client, false, false, false, false);
+			return 0;
+		}
+		if (now - lootBestAt > 3_000_000_000L) {
+			setWalkKeys(client, false, false, false, false);
+			return -1;
+		}
+		double px = t[0] - x, pz = t[1] - z;
+		if (last) { // let go early so the slide stops you on it
+			px -= v.x * SLIDE_FACTOR;
+			pz -= v.z * SLIDE_FACTOR;
+		}
+		double yaw = Math.toRadians(p.getYaw());
+		double fx = -Math.sin(yaw), fz = Math.cos(yaw), lx = Math.cos(yaw), lz = Math.sin(yaw);
+		double fwd = px * fx + pz * fz, left = px * lx + pz * lz;
+		double len = Math.max(1e-6, Math.hypot(fwd, left));
+		double th = last ? 0.08 : 0.38 * len; // on the way, only press a key that points well towards it
+		boolean w = fwd > th, s = fwd < -th, a = left > th, d = left < -th;
+		if (now - lootBestAt > 1_500_000_000L) {
+			boolean flip = ((now / 400_000_000L) & 1) == 0;
+			if (Math.abs(fwd) >= Math.abs(left)) {
+				a = flip;
+				d = !flip;
+			} else {
+				w = flip;
+				s = !flip;
+			}
+		}
+		setWalkKeys(client, w, a, s, d);
+		return 1;
+	}
+
+	private static void lootGoHome(MinecraftClient client) {
+		lootStage = L_HOME;
+		lootBest = Double.MAX_VALUE;
+		lootBestAt = System.nanoTime();
+		Object[] g = lootDistances(client);
+		int x0 = (int) g[2], z0 = (int) g[3], sx = (int) g[4], sz = (int) g[5];
+		int i = lootHome.getX() - x0, k = lootHome.getZ() - z0;
+		lootPath.clear();
+		lootPathIndex = 0;
+		if (i >= 0 && k >= 0 && i < sx && k < sz && ((double[]) g[0])[i * sz + k] < Double.MAX_VALUE) {
+			lootMakePath(g, i * sz + k);
+		}
+	}
+
+	private static void lootEnd(MinecraftClient client, long now) {
+		looting = false;
+		setWalkKeys(client, false, false, false, false);
+		if (lootFinished) {
+			say(Text.literal("Key Timer: every chest is emptied (" + lootDone.size() / 2 + " done"
+					+ (lootSkip.isEmpty() ? "" : ", " + lootSkip.size() + " couldn't be reached") + ")").formatted(Formatting.GREEN));
+		} else {
+			actionBar(Text.literal("Key Timer: inventory full, " + lootEmptied + " chests emptied this trip").formatted(Formatting.GREEN));
+		}
+		nextStepAt = now + lootWaitNanos;
+	}
+
+	private static boolean chestScreenOpen(MinecraftClient client) {
+		return client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?>
+				&& !(client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.InventoryScreen);
+	}
+
+	private static void tickLoot(MinecraftClient client, long now) {
+		ClientPlayerEntity p = client.player;
+		net.minecraft.client.world.ClientWorld w = client.world;
+		if (lootDelay > 0) {
+			lootDelay--;
+			return;
+		}
+		switch (lootStage) {
+			case L_PLAN -> {
+				if (chestScreenOpen(client)) {
+					p.closeHandledScreen();
+				}
+				if (!lootRoom(p.getInventory(), null)) {
+					lootFull = true;
+					lootGoHome(client);
+					return;
+				}
+				if (!lootPlan(client)) {
+					lootFinished = true;
+					lootGoHome(client);
+					return;
+				}
+				lootStage = L_WALK;
+				lootBest = Double.MAX_VALUE;
+				lootBestAt = now;
+			}
+			case L_WALK -> {
+				int r = lootWalk(client, now);
+				if (r < 0) {
+					markLooted(w, lootTarget, lootSkip); // can't get to it
+					lootStage = L_PLAN;
+				} else if (r == 0) {
+					lootStage = L_AIM;
+					lootTicks = 0;
+					lootTries = 0;
+				}
+			}
+			case L_AIM -> {
+				net.minecraft.util.math.Vec3d v = p.getVelocity();
+				if (lootTicks++ < 20 && (v.x * v.x + v.z * v.z > 0.0025 || !p.isOnGround())) {
+					return; // come to a stop first
+				}
+				lookAt(p, net.minecraft.util.math.Vec3d.ofCenter(lootTarget).add(0, -0.06, 0));
+				lootStage = L_CLICK; // click next tick, once the server has the new rotation
+			}
+			case L_CLICK -> {
+				net.minecraft.util.hit.HitResult hit = p.raycast(p.getBlockInteractionRange(), 1.0f, false);
+				if (hit instanceof net.minecraft.util.hit.BlockHitResult bh && hit.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK
+						&& inLootBox(bh.getBlockPos()) && isChest(w.getBlockState(bh.getBlockPos())) && !lootDone.contains(bh.getBlockPos())) {
+					lootTarget = bh.getBlockPos().toImmutable(); // whichever chest is in front: empty that one
+					client.interactionManager.interactBlock(p, net.minecraft.util.Hand.MAIN_HAND, bh);
+					lootStage = L_OPEN;
+					lootTicks = 0;
+				} else {
+					markLooted(w, lootTarget, lootSkip); // something's in the way
+					lootStage = L_PLAN;
+				}
+			}
+			case L_OPEN -> {
+				if (chestScreenOpen(client)) {
+					lootStage = L_TAKE;
+					lootTaken = 0;
+					lootScans = 0;
+					lootClicks = 0;
+					lootDelay = 5; // give the contents a moment to arrive
+					return;
+				}
+				if (lootTicks++ > 30) {
+					if (++lootTries < 3) {
+						lootStage = L_AIM;
+						lootTicks = 0;
+					} else {
+						say(Text.literal("Key Timer: chest at " + lootTarget.toShortString() + " didn't open, skipping it").formatted(Formatting.YELLOW));
+						markLooted(w, lootTarget, lootSkip);
+						lootStage = L_PLAN;
+					}
+				}
+			}
+			case L_TAKE -> {
+				if (!chestScreenOpen(client)) {
+					lootStage = L_PLAN; // closed on us: look at it again
+					return;
+				}
+				net.minecraft.entity.player.PlayerInventory inv = p.getInventory();
+				net.minecraft.screen.ScreenHandler handler = p.currentScreenHandler;
+				for (net.minecraft.screen.slot.Slot slot : handler.slots) {
+					if (slot.inventory == inv || !slot.hasStack() || !lootMatches.test(slot.getStack())) {
+						continue;
+					}
+					if (!lootRoom(inv, slot.getStack()) || lootClicks > 120) {
+						p.closeHandledScreen(); // full: this chest still has some, come back for it next trip
+						lootFull = true;
+						lootGoHome(client);
+						return;
+					}
+					client.interactionManager.clickSlot(handler.syncId, slot.id, 0, net.minecraft.screen.slot.SlotActionType.QUICK_MOVE, p);
+					lootTaken++;
+					lootClicks++;
+					lootDelay = 2; // one stack every few ticks so the server keeps up
+					return;
+				}
+				if (lootTaken == 0 && lootScans++ < 2) {
+					lootDelay = 5; // nothing seen yet: the contents may still be on the way
+					return;
+				}
+				markLooted(w, lootTarget, lootDone);
+				lootEmptied++;
+				p.closeHandledScreen();
+				lootStage = L_PLAN;
+				lootDelay = 3;
+			}
+			case L_HOME -> {
+				if (lootWalk(client, now) != 1) {
+					lootEnd(client, now);
+				}
+			}
+			default -> lootEnd(client, now);
+		}
+	}
+
 	/** The cursor-th block of the box: top layer first, each layer in back-and-forth rows. */
 	private static net.minecraft.util.math.BlockPos mineAt(long cursor) {
 		long sx = mxX - mnX + 1, sz = mxZ - mnZ + 1, layer = sx * sz;
@@ -1712,6 +2192,9 @@ public final class KeyTimer implements ClientModInitializer {
 			return false;
 		}
 		stop(null);
+		lootDone.clear();
+		lootSkip.clear();
+		lootFinished = false;
 		running = true;
 		stepIndex = firstStep - 1;
 		nextStepAt = 0; // first key right away
@@ -1809,6 +2292,15 @@ public final class KeyTimer implements ClientModInitializer {
 			mining = false;
 			stopMineKeys(MinecraftClient.getInstance());
 		}
+		useHit = null;
+		if (looting) {
+			looting = false;
+			MinecraftClient mc = MinecraftClient.getInstance();
+			setWalkKeys(mc, false, false, false, false);
+			if (mc.player != null && chestScreenOpen(mc)) {
+				mc.player.closeHandledScreen();
+			}
+		}
 		if (eatMatches != null) {
 			eatMatches = null;
 			MinecraftClient.getInstance().options.useKey.setPressed(false);
@@ -1902,6 +2394,9 @@ public final class KeyTimer implements ClientModInitializer {
 					: "deposit".equals(s.action) ? "put all " + (s.item != null && s.item.startsWith("name:") ? "items named " + s.item.substring(5) : s.item) + " into the chest you're looking at"
 					: "chest".equals(s.action) ? "take " + (s.item != null && s.item.startsWith("name:") ? "items named " + s.item.substring(5) : s.item) + " from the chest you're looking at (up to " + (s.stacks > 0 ? s.stacks : 9) + " stacks)"
 					: "mine".equals(s.action) ? "mine everything from " + s.mineX1 + " " + s.mineY1 + " " + s.mineZ1 + " to " + s.mineX2 + " " + s.mineY2 + " " + s.mineZ2
+					: "loot".equals(s.action) ? "empty every chest from " + s.mineX1 + " " + s.mineY1 + " " + s.mineZ1 + " to " + s.mineX2 + " " + s.mineY2 + " " + s.mineZ2 + " of " + s.item.replace("name:", "").replace("|", " / ") + " until the inventory is full"
+					: "useat".equals(s.action) ? "turn to and right-click the block at " + s.mineX1 + " " + s.mineY1 + " " + s.mineZ1
+					: "loopto".equals(s.action) ? "go back to step " + s.stacks + " until every loot chest is empty"
 					: "walkto".equals(s.action) ? "walk to x " + trim(s.walkX) + ", z " + trim(s.walkZ) + (s.walkTolerance != null ? " (within " + trim(s.walkTolerance) + ")" : "")
 					: "leaveifnone".equals(s.action) ? "leave the server if you have no " + s.item.replace("name:", "").replace("|", " / ")
 					: "eat".equals(s.action) ? "eat every " + s.item.replace("name:", "").replace("|", " / ") + " in the inventory"
@@ -1986,6 +2481,29 @@ public final class KeyTimer implements ClientModInitializer {
 								.then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400)).executes(ctx -> walkStep(ctx, action, null))
 										.then(argument("tolerance", DoubleArgumentType.doubleArg(0.02, 3)).executes(ctx ->
 												walkStep(ctx, action, DoubleArgumentType.getDouble(ctx, "tolerance"))))))))
+				.then(literal("loot").then(argument("x1", IntegerArgumentType.integer()).then(argument("y1", IntegerArgumentType.integer()).then(argument("z1", IntegerArgumentType.integer())
+						.then(argument("x2", IntegerArgumentType.integer()).then(argument("y2", IntegerArgumentType.integer()).then(argument("z2", IntegerArgumentType.integer())
+								.then(argument("items", StringArgumentType.string()).then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400)).executes(ctx -> {
+									Step step = mineStep(IntegerArgumentType.getInteger(ctx, "x1"), IntegerArgumentType.getInteger(ctx, "y1"), IntegerArgumentType.getInteger(ctx, "z1"),
+											IntegerArgumentType.getInteger(ctx, "x2"), IntegerArgumentType.getInteger(ctx, "y2"), IntegerArgumentType.getInteger(ctx, "z2"),
+											DoubleArgumentType.getDouble(ctx, "waitSeconds"));
+									step.action = "loot";
+									step.item = chestSpec(StringArgumentType.getString(ctx, "items"));
+									return action.run(ctx, step);
+								}))))))))))
+				.then(literal("useat").then(argument("x", IntegerArgumentType.integer()).then(argument("y", IntegerArgumentType.integer()).then(argument("z", IntegerArgumentType.integer())
+						.then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400)).executes(ctx -> {
+							Step step = mineStep(IntegerArgumentType.getInteger(ctx, "x"), IntegerArgumentType.getInteger(ctx, "y"), IntegerArgumentType.getInteger(ctx, "z"),
+									0, 0, 0, DoubleArgumentType.getDouble(ctx, "waitSeconds"));
+							step.action = "useat";
+							return action.run(ctx, step);
+						}))))))
+				.then(literal("loopto").then(argument("step", IntegerArgumentType.integer(1, 10000))
+						.then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400)).executes(ctx -> {
+							Step step = Step.inventory("loopto", null, DoubleArgumentType.getDouble(ctx, "waitSeconds"));
+							step.stacks = IntegerArgumentType.getInteger(ctx, "step");
+							return action.run(ctx, step);
+						}))))
 				.then(literal("leaveifnone").then(argument("items", StringArgumentType.string())
 						.then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400)).executes(ctx ->
 								action.run(ctx, Step.inventory("leaveifnone", chestSpec(StringArgumentType.getString(ctx, "items")),
@@ -2307,6 +2825,9 @@ public final class KeyTimer implements ClientModInitializer {
 					: "deposit".equals(s.action) ? "put all " + (s.item != null && s.item.startsWith("name:") ? "items named " + s.item.substring(5) : s.item) + " into the chest you're looking at"
 					: "chest".equals(s.action) ? "take " + (s.item != null && s.item.startsWith("name:") ? "items named " + s.item.substring(5) : s.item) + " from the chest you're looking at (up to " + (s.stacks > 0 ? s.stacks : 9) + " stacks)"
 					: "mine".equals(s.action) ? "mine everything from " + s.mineX1 + " " + s.mineY1 + " " + s.mineZ1 + " to " + s.mineX2 + " " + s.mineY2 + " " + s.mineZ2
+					: "loot".equals(s.action) ? "empty every chest from " + s.mineX1 + " " + s.mineY1 + " " + s.mineZ1 + " to " + s.mineX2 + " " + s.mineY2 + " " + s.mineZ2 + " of " + s.item.replace("name:", "").replace("|", " / ") + " until the inventory is full"
+					: "useat".equals(s.action) ? "turn to and right-click the block at " + s.mineX1 + " " + s.mineY1 + " " + s.mineZ1
+					: "loopto".equals(s.action) ? "go back to step " + s.stacks + " until every loot chest is empty"
 					: "walkto".equals(s.action) ? "walk to x " + trim(s.walkX) + ", z " + trim(s.walkZ) + (s.walkTolerance != null ? " (within " + trim(s.walkTolerance) + ")" : "")
 					: "leaveifnone".equals(s.action) ? "leave the server if you have no " + s.item.replace("name:", "").replace("|", " / ")
 					: "eat".equals(s.action) ? "eat every " + s.item.replace("name:", "").replace("|", " / ") + " in the inventory"

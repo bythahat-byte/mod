@@ -3666,6 +3666,165 @@
       "loop": true,
       "leaveItem": null,
       "leaveBelow": 1
+    },
+    "8": {
+      "steps": [
+        {
+          "key": null,
+          "holdSeconds": 0,
+          "waitSeconds": 0.3,
+          "blocks": 0,
+          "action": "walkto",
+          "walkX": 113914.5,
+          "walkZ": 26061.5,
+          "walkTolerance": 0.2
+        },
+        {
+          "key": null,
+          "holdSeconds": 0,
+          "waitSeconds": 1.0,
+          "blocks": 0,
+          "action": "useat",
+          "mineX1": 113914,
+          "mineY1": 55,
+          "mineZ1": 26061,
+          "mineX2": 0,
+          "mineY2": 0,
+          "mineZ2": 0
+        },
+        {
+          "key": null,
+          "holdSeconds": 0,
+          "waitSeconds": 0.3,
+          "blocks": 0,
+          "action": "loot",
+          "item": "name:Cow Curds|Sheep Curds",
+          "mineX1": 113908,
+          "mineY1": 55,
+          "mineZ1": 26059,
+          "mineX2": 113916,
+          "mineY2": 59,
+          "mineZ2": 26099
+        },
+        {
+          "key": null,
+          "holdSeconds": 0,
+          "waitSeconds": 0.0,
+          "blocks": 0,
+          "action": "walkto",
+          "walkX": 113915.5,
+          "walkZ": 26062.0,
+          "walkTolerance": 0.35
+        },
+        {
+          "key": null,
+          "holdSeconds": 0,
+          "waitSeconds": 0.0,
+          "blocks": 0,
+          "action": "walkto",
+          "walkX": 113920.6,
+          "walkZ": 26062.0,
+          "walkTolerance": 0.3
+        },
+        {
+          "key": null,
+          "holdSeconds": 0,
+          "waitSeconds": 0.3,
+          "blocks": 0,
+          "action": "walkto",
+          "walkX": 113920.7,
+          "walkZ": 26066.5,
+          "walkTolerance": 0.2
+        },
+        {
+          "key": null,
+          "holdSeconds": 0,
+          "waitSeconds": 0.3,
+          "blocks": 0,
+          "action": "look",
+          "lookYaw": -90,
+          "lookPitch": 5
+        },
+        {
+          "key": null,
+          "holdSeconds": 0,
+          "waitSeconds": 0.5,
+          "blocks": 0,
+          "action": "drop",
+          "item": "name:Cow Curds"
+        },
+        {
+          "key": null,
+          "holdSeconds": 0,
+          "waitSeconds": 0.3,
+          "blocks": 0,
+          "action": "look",
+          "lookYaw": 90,
+          "lookPitch": 20
+        },
+        {
+          "key": null,
+          "holdSeconds": 0,
+          "waitSeconds": 0.5,
+          "blocks": 0,
+          "action": "drop",
+          "item": "name:Sheep Curds"
+        },
+        {
+          "key": null,
+          "holdSeconds": 0,
+          "waitSeconds": 0.0,
+          "blocks": 0,
+          "action": "walkto",
+          "walkX": 113920.6,
+          "walkZ": 26062.0,
+          "walkTolerance": 0.3
+        },
+        {
+          "key": null,
+          "holdSeconds": 0,
+          "waitSeconds": 0.3,
+          "blocks": 0,
+          "action": "walkto",
+          "walkX": 113914.5,
+          "walkZ": 26061.5,
+          "walkTolerance": 0.3
+        },
+        {
+          "key": null,
+          "holdSeconds": 0,
+          "waitSeconds": 0.0,
+          "blocks": 0,
+          "action": "loopto",
+          "stacks": 3
+        },
+        {
+          "key": null,
+          "holdSeconds": 0,
+          "waitSeconds": 0.3,
+          "blocks": 0,
+          "action": "walkto",
+          "walkX": 113914.5,
+          "walkZ": 26061.5,
+          "walkTolerance": 0.15
+        },
+        {
+          "key": null,
+          "holdSeconds": 0,
+          "waitSeconds": 1.0,
+          "blocks": 0,
+          "action": "useat",
+          "mineX1": 113914,
+          "mineY1": 55,
+          "mineZ1": 26061,
+          "mineX2": 0,
+          "mineY2": 0,
+          "mineZ2": 0
+        }
+      ],
+      "loop": false,
+      "leaveItem": null,
+      "leaveBelow": 1
     }
   },
   "leaveItem": null,
