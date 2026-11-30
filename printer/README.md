@@ -35,3 +35,9 @@ never walks off an edge and never stands where a block still has to go. It only 
 from which the block can really be placed (a face it can see, the right way round), and it never places
 a block that would wall itself in: those get placed later from outside. Blocks it can't place or
 reach are left alone for 30 seconds while it does the rest.
+
+Order: one layer at a time, bottom first. It finishes (or gives up for now on) every block of the
+lowest layer near you before starting the next one up.
+Walking: it only stands outside the walls of the layer it's building, at a spot from which it has
+checked it can really see a face to place against. If it starts inside walls that are going up,
+it walks out first. If it ever gets boxed in, it stops and tells you.
