@@ -31,5 +31,7 @@ It never breaks anything where the schematic wants air. Each spot is tried at mo
 /printer strict on | off     on (default): only place on faces it can actually see, like a player.
                              off: also use "blind" placements, for servers without anti-cheat.
 Walking only uses paths on the level you're standing on: it never jumps, never climbs onto walls,
-never walks off an edge and never stands where a block still has to go. Blocks it can't place or
+never walks off an edge and never stands where a block still has to go. It only walks to a spot
+from which the block can really be placed (a face it can see, the right way round), and it never places
+a block that would wall itself in: those get placed later from outside. Blocks it can't place or
 reach are left alone for 30 seconds while it does the rest.

@@ -352,6 +352,9 @@ public final class Printer implements ClientModInitializer {
 			if (how == null) {
 				continue;
 			}
+			if (!escapes(client, schem, p.getBlockPos(), pos)) {
+				continue; // that would wall you in: place it later from outside
+			}
 			if (sneak && interactive(client.world.getBlockState(how.hit.getBlockPos()))) {
 				// clicking this block would open/toggle it: hold sneak (shift) so it places instead
 				client.options.sneakKey.setPressed(true);
@@ -570,6 +573,8 @@ public final class Printer implements ClientModInitializer {
 	private static final java.util.List<Vec3d> walkPath = new java.util.ArrayList<>();
 	private static int walkIdx, walkRepaths;
 	private static long reachSince;
+	/** The walk target is a wrong block to break (not one to place). */
+	private static boolean walkTargetBreak;
 	/** Only place the way a real player could (a face you can see, looking at it). */
 	private static boolean strict = true;
 	/** The last placement, checked a moment later: if it didn't appear, that spot is given a rest. */
@@ -612,10 +617,12 @@ public final class Printer implements ClientModInitializer {
 					continue; // out of reach upwards/downwards, no item, or nothing to place it against yet
 				}
 				walkTarget = miss.pos();
+				walkTargetBreak = false;
 				break;
 			}
 			if (walkTarget == null && fix) {
 				walkTarget = nearestWrong(client, schem, 32, now);
+				walkTargetBreak = true;
 			}
 			if (walkTarget == null) {
 				stopWalking(client);
@@ -640,7 +647,13 @@ public final class Printer implements ClientModInitializer {
 			}
 		}
 		Vec3d target = Vec3d.ofCenter(walkTarget);
-		if (p.getEyePos().distanceTo(target) <= range - 0.7) {
+		boolean inReach = p.getEyePos().distanceTo(target) <= range - 0.7;
+		if (inReach && walkIdx < walkPath.size()) {
+			// close enough already? only stop early if it can really be done from here (and won't wall you in)
+			inReach = workableFrom(client, schem, walkTarget, p.getEyePos())
+					&& (walkTargetBreak || escapes(client, schem, p.getBlockPos(), walkTarget));
+		}
+		if (inReach) {
 			stopWalking(client); // in reach: the placer / breaker takes over
 			if (reachSince == 0) {
 				reachSince = now;
@@ -709,7 +722,61 @@ public final class Printer implements ClientModInitializer {
 				|| under.getBlock() instanceof net.minecraft.block.FenceBlock || under.getBlock() instanceof net.minecraft.block.WallBlock) {
 			return false;
 		}
-		return schem.getBlockState(feet).isAir() && schem.getBlockState(head).isAir();
+		return true;
+	}
+
+	/** The schematic wants a block where your feet or head would be (fine to walk through, not to stop in). */
+	private static boolean buildSpot(World schem, BlockPos feet) {
+		return !schem.getBlockState(feet).isAir() || !schem.getBlockState(feet.up()).isAir();
+	}
+
+	/**
+	 * With {@code solid} filled in, can you still walk away from {@code start} (24 blocks out on your
+	 * level)? False means that block would wall you in.
+	 */
+	private static boolean escapes(MinecraftClient client, World schem, BlockPos start, BlockPos solid) {
+		int y = start.getY();
+		if (solid.getY() != y && solid.getY() != y + 1) {
+			return true; // a floor or a block above your head can't trap you
+		}
+		int R = 24, size = 2 * R + 1;
+		int x0 = start.getX() - R, z0 = start.getZ() - R;
+		byte[] ok = new byte[size * size];
+		java.util.ArrayDeque<Integer> q = new java.util.ArrayDeque<>();
+		int st = R * size + R;
+		ok[st] = 3; // visited
+		q.add(st);
+		BlockPos.Mutable m = new BlockPos.Mutable();
+		int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+		int visits = 0;
+		while (!q.isEmpty() && visits++ < 3000) {
+			int c = q.poll();
+			int ci = c / size, ck = c % size;
+			if (ci == 0 || ck == 0 || ci == size - 1 || ck == size - 1) {
+				return true;
+			}
+			for (int[] d : dirs) {
+				int ni = ci + d[0], nk = ck + d[1], n = ni * size + nk;
+				if (ok[n] != 0) {
+					continue;
+				}
+				int wx = x0 + ni, wz = z0 + nk;
+				boolean free = !(wx == solid.getX() && wz == solid.getZ()) && standable(client, schem, m.set(wx, y, wz).toImmutable());
+				ok[n] = free ? (byte) 3 : (byte) 2;
+				if (free) {
+					q.add(n);
+				}
+			}
+		}
+		return visits >= 3000; // a big open area counts as out
+	}
+
+	/** Could the target be placed (or broken) with your eyes at {@code eye}? */
+	private static boolean workableFrom(MinecraftClient client, World schem, BlockPos target, Vec3d eye) {
+		if (walkTargetBreak) {
+			return visibleFace(client, target, eye) != null;
+		}
+		return findPlacement(client, target, schem.getBlockState(target), eye, true) != null;
 	}
 
 	/**
@@ -737,7 +804,7 @@ public final class Printer implements ClientModInitializer {
 		q.add(new double[] {0, start});
 		int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
 		BlockPos.Mutable m = new BlockPos.Mutable();
-		int goal = -1, pops = 0;
+		int goal = -1, pops = 0, goalTests = 0, escapeTests = 0;
 		while (!q.isEmpty() && pops++ < 20000) {
 			double[] cur = q.poll();
 			int c = (int) cur[1];
@@ -746,10 +813,18 @@ public final class Printer implements ClientModInitializer {
 			}
 			int ci = c / size, ck = c % size;
 			double ex = x0 + ci + 0.5, ez = z0 + ck + 0.5;
-			if (tc.squaredDistanceTo(ex, y + 1.62, ez) <= reach * reach
+			if (tc.squaredDistanceTo(ex, y + 1.62, ez) <= reach * reach && goalTests < 80
 					&& !new net.minecraft.util.math.Box(x0 + ci + 0.2, y, z0 + ck + 0.2, x0 + ci + 0.8, y + 1.8, z0 + ck + 0.8).intersects(new net.minecraft.util.math.Box(target))) {
-				goal = c;
-				break;
+				BlockPos here = new BlockPos(x0 + ci, y, z0 + ck);
+				if (!buildSpot(schem, here)) {
+					goalTests++;
+					// only a spot it can really place (or break) it from, and that it can still walk away from afterwards
+					if (workableFrom(client, schem, target, new Vec3d(ex, y + 1.62, ez))
+							&& (walkTargetBreak || escapeTests++ >= 15 || escapes(client, schem, here, target))) {
+						goal = c;
+						break;
+					}
+				}
 			}
 			for (int[] d : dirs) {
 				int ni = ci + d[0], nk = ck + d[1];
@@ -763,7 +838,8 @@ public final class Printer implements ClientModInitializer {
 					continue; // don't cut corners
 				}
 				int n = ni * size + nk;
-				double nd = dist[c] + (d[0] != 0 && d[1] != 0 ? 1.4142 : 1.0);
+				double nd = dist[c] + (d[0] != 0 && d[1] != 0 ? 1.4142 : 1.0)
+						+ (buildSpot(schem, m.set(x0 + ni, y, z0 + nk)) ? 3 : 0); // avoid walking through the build
 				if (nd < dist[n] - 1e-9) {
 					dist[n] = nd;
 					prev[n] = c;
@@ -850,8 +926,11 @@ public final class Printer implements ClientModInitializer {
 
 	/** A point on a face of {@code pos} you can see from your eyes, and that face; null if none. */
 	private static Object[] visibleFace(MinecraftClient client, BlockPos pos) {
+		return visibleFace(client, pos, client.player.getEyePos());
+	}
+
+	private static Object[] visibleFace(MinecraftClient client, BlockPos pos, Vec3d eye) {
 		ClientPlayerEntity p = client.player;
-		Vec3d eye = p.getEyePos();
 		double[] grid = {0.5, 0.25, 0.75};
 		for (Direction face : Direction.values()) {
 			Vec3d normal = new Vec3d(face.getOffsetX(), face.getOffsetY(), face.getOffsetZ());
@@ -1042,9 +1121,14 @@ public final class Printer implements ClientModInitializer {
 	 * look) and returns the first one that would give the same facing/axis/half/... as the schematic.
 	 */
 	private static Placement findPlacement(MinecraftClient client, BlockPos pos, BlockState want) {
+		return findPlacement(client, pos, want, client.player.getEyePos(), false);
+	}
+
+	/** With {@code simulate}: would it work with your eyes at {@code eyeAt} (only real-looking placements count)? */
+	private static Placement findPlacement(MinecraftClient client, BlockPos pos, BlockState want, Vec3d eyeAt, boolean simulate) {
 		ClientPlayerEntity p = client.player;
 		Block block = want.getBlock();
-		ItemStack stack = p.getMainHandStack();
+		ItemStack stack = simulate ? new ItemStack(block.asItem()) : p.getMainHandStack();
 		float oldYaw = p.getYaw(), oldPitch = p.getPitch();
 		float[] yaws = {oldYaw, 0, 90, 180, -90};
 		float[] pitches = {0, 60, -60, 89, -89};
@@ -1059,7 +1143,7 @@ public final class Printer implements ClientModInitializer {
 			}
 			// First choice: a placement that looks like a real one. Click a face you can actually see,
 			// looking straight at the point you click (servers with anti-cheat reject anything else).
-			Vec3d eye = p.getEyePos();
+			Vec3d eye = eyeAt;
 			double[] grid = {0.5, 0.25, 0.75, 0.1, 0.9};
 			for (Direction d : Direction.values()) {
 				BlockPos neighbor = pos.offset(d);
@@ -1100,7 +1184,7 @@ public final class Printer implements ClientModInitializer {
 				}
 			}
 			// Otherwise: any way that gives the right facing (works on servers that don't check where you look)
-			for (Direction d : strict ? new Direction[0] : Direction.values()) {
+			for (Direction d : strict || simulate ? new Direction[0] : Direction.values()) {
 				BlockPos neighbor = pos.offset(d);
 				BlockState ns = client.world.getBlockState(neighbor);
 				if (ns.isReplaceable() || ns.isAir()) {
