@@ -18,7 +18,11 @@ const watch = new Map((CONFIG.watch || []).map(n => [n.toLowerCase(), n]));
 const freshMs = (CONFIG.heartbeatFreshSeconds || 90) * 1000;
 const isWatched = name => watch.size === 0 || watch.has(name.toLowerCase());
 
-const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] });
+// Discord users to watch (username like "timo.og", or user ID): ping when they come online on Discord
+const discordWatch = (CONFIG.discordWatch || []).map(x => String(x).toLowerCase().replace(/^@/, ''));
+const intents = [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent];
+if (discordWatch.length) intents.push(GatewayIntentBits.GuildPresences, GatewayIntentBits.GuildMembers);
+const client = new Client({ intents });
 let channel;
 
 // ---------------------------------------------------------------- heartbeats from the linked accounts
@@ -193,11 +197,65 @@ const commands = [
   new SlashCommandBuilder().setName('accounts').setDescription('Which linked accounts are on the server'),
 ].map(c => c.toJSON());
 
+// ---------------------------------------------------------------- Discord presence of watched users
+
+const isUp = st => !!st && st !== 'offline' && st !== 'invisible';
+/** user id -> true/false (online on Discord) */
+const discordOn = new Map();
+const watchedUser = user => user && (discordWatch.includes(user.id) || discordWatch.includes(user.username.toLowerCase())
+  || (user.globalName && discordWatch.includes(user.globalName.toLowerCase())));
+const label = user => '**' + (user.globalName || user.username) + '**' + (user.globalName && user.globalName !== user.username ? ' (' + user.username + ')' : '');
+
+client.on(Events.PresenceUpdate, async (oldPresence, newPresence) => {
+  const user = newPresence.user || newPresence.member?.user;
+  if (!watchedUser(user) || !channel) return;
+  const now = isUp(newPresence.status);
+  const was = discordOn.has(user.id) ? discordOn.get(user.id) : isUp(oldPresence?.status);
+  if (was === now) return; // e.g. online -> idle, or the same change seen in a second server
+  discordOn.set(user.id, now);
+  if (now) {
+    await channel.send({ content: (CONFIG.ping ? CONFIG.ping + ' ' : '') + ':green_circle: ' + label(user) + ' is now online on Discord'
+      + (newPresence.status !== 'online' ? ' (' + newPresence.status + ')' : ''), allowedMentions: { parse: ['users', 'roles', 'everyone'] } });
+  } else {
+    const ping = CONFIG.pingOnLeave && CONFIG.ping ? CONFIG.ping + ' ' : '';
+    await channel.send({ content: ping + ':white_circle: ' + label(user) + ' went offline on Discord', allowedMentions: { parse: ping ? ['users', 'roles', 'everyone'] : [] } });
+  }
+});
+
+async function startDiscordWatch() {
+  if (!discordWatch.length) return;
+  const found = new Set();
+  const online = [];
+  for (const guild of client.guilds.cache.values()) {
+    let members;
+    try {
+      members = await guild.members.fetch({ withPresences: true });
+    } catch (e) {
+      console.error('Could not read the members of ' + guild.name + ': ' + e.message);
+      continue;
+    }
+    for (const m of members.values()) {
+      if (!watchedUser(m.user) || found.has(m.id)) continue;
+      found.add(m.id);
+      const up = isUp(m.presence?.status);
+      discordOn.set(m.id, up);
+      if (up) online.push(label(m.user));
+    }
+  }
+  console.log('Watching on Discord: ' + (found.size ? found.size + ' user(s) found' : 'nobody found yet'));
+  if (found.size < discordWatch.length) {
+    console.log('Not found in any server the bot is in: some of ' + discordWatch.join(', ')
+      + '. The bot can only see people who share a server with it.');
+  }
+  if (online.length) await channel.send({ content: 'Online on Discord right now: ' + online.join(', '), allowedMentions: { parse: [] } });
+}
+
 client.once(Events.ClientReady, async () => {
   console.log('Logged in to Discord as ' + client.user.tag);
   channel = await client.channels.fetch(CONFIG.channelId);
   if (CONFIG.guildId) await client.guilds.cache.get(CONFIG.guildId)?.commands.set(commands);
   else await client.application.commands.set(commands);
+  await startDiscordWatch();
   await update();
   setInterval(update, 15000);
 });
@@ -225,4 +283,10 @@ client.on(Events.InteractionCreate, async interaction => {
   }
 });
 
-client.login(CONFIG.discordToken);
+client.login(CONFIG.discordToken).catch(e => {
+  if (/disallowed intents/i.test(e.message)) {
+    console.error('Discord refused the login: turn on "Presence Intent" and "Server Members Intent" (and "Message Content Intent")'
+      + ' on the Bot page at https://discord.com/developers/applications, then start the bot again.');
+  } else console.error('Could not log in to Discord: ' + e.message);
+  process.exit(1);
+});

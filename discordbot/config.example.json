@@ -5,6 +5,8 @@
   "ping": "<@&PASTE_THE_ROLE_ID_HERE>",
   "pingOnLeave": true,
 
+  "discordWatch": ["timo.og"],
+
   "watch": ["antisbestfriend", "hydrolien", "luckysven1", "maybejt", "nexiece2", "SauerKrautSoldat", "TheFatGoldfish", "Tzemiskopoulos"],
 
   "server": "mc.mvndicraft.net",

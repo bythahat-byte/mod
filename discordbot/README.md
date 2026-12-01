@@ -32,3 +32,18 @@ logs on. It merges what every linked account sees:
    `/safelogout discord webhook <a webhook link for the same channel>` then `/safelogout discord mode bot`.
 
 The bot only works while it's running (keep Terminal open, and the Mac awake).
+
+## Alerts when someone comes online on Discord
+
+Put their Discord username (or user ID) in `config.json`:
+
+    "discordWatch": ["timo.og"],
+
+The bot pings the role when they go from offline to online (or idle / do not disturb), and says when they
+go offline (with a ping too if `pingOnLeave` is true).
+
+- On the Bot page at https://discord.com/developers/applications, turn on **Presence Intent** and
+  **Server Members Intent** (as well as Message Content Intent), then restart the bot.
+- Discord only shows the bot people who are in a server the bot is in. They don't have to be in your
+  server: inviting the bot to any server they're in also works, if you can.
+- Someone set to "Invisible" looks offline to the bot.
