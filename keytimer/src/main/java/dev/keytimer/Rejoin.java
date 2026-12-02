@@ -147,7 +147,7 @@ final class Rejoin {
 					} else {
 						// any other way of being disconnected (timeout, kick, restart, ...): come back
 						checkPlayers = true;
-						long wait = 30; // the proxy can take ~30 s to notice the old connection is gone
+						long wait = isConnectionProblem(reason) ? 10 : 30;
 						schedule(wait, "disconnected (" + reason.getString() + "); rejoining in " + wait + " s");
 					}
 				} else if (now > at) {
@@ -192,10 +192,6 @@ final class Rejoin {
 					state = State.LOBBY;
 					at = now + 4 * SECOND; // let the lobby load
 					status = "in the lobby";
-				} else if (client.currentScreen instanceof DisconnectedScreen ds
-						&& ((dev.keytimer.mixin.DisconnectedScreenAccessor) ds).keytimer$info().reason().getString().toLowerCase(Locale.ROOT).contains("already connected")) {
-					// the proxy still has your old connection: it lets go within a minute, so just wait (not a failed attempt)
-					schedule(45, "the server still sees your old connection; trying again in 45 s");
 				} else if (client.currentScreen instanceof DisconnectedScreen || now > at) {
 					retry("couldn't connect");
 				}
@@ -334,10 +330,6 @@ final class Rejoin {
 	}
 
 	private static void connect(MinecraftClient client) {
-		if (!fullyDisconnected(client) || client.getNetworkHandler() != null) {
-			at = System.nanoTime() + 5 * SECOND; // still connected somewhere: never open a second connection
-			return;
-		}
 		String address = KeyTimer.config().rejoinServer;
 		ServerInfo info = new ServerInfo("Key Timer rejoin", address, ServerInfo.ServerType.OTHER);
 		info.setResourcePackPolicy(ServerInfo.ResourcePackPolicy.ENABLED); // accept the server's texture pack without asking
