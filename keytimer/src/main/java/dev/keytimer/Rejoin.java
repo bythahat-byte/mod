@@ -41,6 +41,11 @@ final class Rejoin {
 	private static ClientWorld lobbyWorld;
 	private static int attempts;
 	private static String status = "";
+	/** Where you were while the route ran (to tell the server from the lobby after coming back). */
+	private static double lastX, lastY, lastZ;
+	private static net.minecraft.registry.RegistryKey<net.minecraft.world.World> lastDim;
+	private static boolean pauseMenuOpen, lostFromPauseMenu;
+	private static int lobbyRetries;
 
 	private Rejoin() {
 	}
@@ -72,10 +77,21 @@ final class Rejoin {
 		}
 		KeyTimer.suspend();
 		state = State.LOST;
-		at = System.nanoTime() + 5 * SECOND; // give the disconnect screen a moment to appear
+		lostFromPauseMenu = pauseMenuOpen; // you clicked Disconnect yourself
+		lobbyRetries = 0;
+		at = System.nanoTime() + 6 * SECOND; // give the disconnect screen a moment to appear
 	}
 
 	static void tick(MinecraftClient client) {
+		if (client.player != null && client.world != null) {
+			pauseMenuOpen = client.currentScreen instanceof net.minecraft.client.gui.screen.GameMenuScreen;
+			if (state == State.IDLE && KeyTimer.isRunning()) {
+				lastX = client.player.getX();
+				lastY = client.player.getY();
+				lastZ = client.player.getZ();
+				lastDim = client.world.getRegistryKey();
+			}
+		}
 		if (state == State.IDLE) {
 			// just after resuming: the Tab list can fill in late, so leave if someone on the list shows up
 			if (watchUntil != 0 && client.player != null && client.getNetworkHandler() != null) {
@@ -104,9 +120,19 @@ final class Rejoin {
 		}
 		switch (state) {
 			case LOST -> {
-				if (client.player != null && !safeLogoutPending && !checkPlayers) {
-					state = State.IDLE; // only a server switch: carry on
-					KeyTimer.resume();
+				if (client.player != null && client.world != null && !safeLogoutPending) {
+					// moved to another server without a disconnect screen (e.g. the server restarted and
+					// sent you to the lobby): if you're not back where you were, go through the lobby menu
+					if (nearLastSpot(client)) {
+						arrived(now);
+					} else {
+						checkPlayers = true;
+						lobbyWorld = client.world;
+						state = State.LOBBY;
+						at = now + 4 * SECOND;
+						status = "sent to the lobby; joining the server again";
+						KeyTimer.logInfo("Rejoin: " + status);
+					}
 				} else if (client.currentScreen instanceof DisconnectedScreen screen) {
 					Text reason = ((dev.keytimer.mixin.DisconnectedScreenAccessor) screen).keytimer$info().reason();
 					if (safeLogoutPending) {
@@ -123,7 +149,13 @@ final class Rejoin {
 						schedule(wait, "disconnected (" + reason.getString() + "); rejoining in " + wait + " s");
 					}
 				} else if (now > at) {
-					giveUp("left the server");
+					if (lostFromPauseMenu) {
+						giveUp("you left the server yourself");
+					} else {
+						// gone without a disconnect screen and not from the pause menu: still come back
+						checkPlayers = true;
+						schedule(20, "lost the server; rejoining in 20 s");
+					}
 				}
 			}
 			case WAIT -> {
@@ -207,10 +239,24 @@ final class Rejoin {
 					retry("lost the server");
 				} else if (checkPlayers && listedPlayerOnline() != null) {
 					leaveAgain(client, now, listedPlayerOnline());
+				} else if (now >= at && !nearLastSpot(client) && lobbyRetries < 2) {
+					// not where the route was: probably still in the lobby (or a different server); use the menu again
+					lobbyRetries++;
+					lobbyWorld = client.world;
+					state = State.LOBBY;
+					at = now + 3 * SECOND;
+					status = "not back at the route yet; opening the server menu again";
+					KeyTimer.logInfo("Rejoin: " + status);
 				} else if (now >= at) {
 					state = State.IDLE;
 					attempts = 0;
+					lobbyRetries = 0;
 					watchUntil = checkPlayers ? now + 20 * SECOND : 0; // keep an eye on the Tab list a little longer
+					checkPlayers = false;
+					if (!nearLastSpot(client)) {
+						KeyTimer.say(Text.literal("Key Timer: rejoined, but you're not where the route was. Carrying on anyway; /keytimer stop if that's wrong.")
+								.formatted(Formatting.YELLOW));
+					}
 					KeyTimer.resume();
 				}
 			}
@@ -227,6 +273,18 @@ final class Rejoin {
 				return;
 			}
 		}
+	}
+
+	/** Same dimension and within 48 blocks of where the route was running. */
+	private static boolean nearLastSpot(MinecraftClient client) {
+		if (lastDim == null || client.player == null || client.world == null) {
+			return true; // nothing to compare with
+		}
+		if (!client.world.getRegistryKey().equals(lastDim)) {
+			return false;
+		}
+		double dx = client.player.getX() - lastX, dy = client.player.getY() - lastY, dz = client.player.getZ() - lastZ;
+		return dx * dx + dy * dy + dz * dz < 48 * 48;
 	}
 
 	private static void arrived(long now) {
@@ -331,6 +389,7 @@ final class Rejoin {
 		}
 		checkPlayers = false; // you asked to carry on: don't check the Safe Logout list
 		watchUntil = 0;
+		lobbyRetries = 2; // and don't second-guess where you are
 		safeLogoutPending = false;
 		arrived(System.nanoTime());
 		return true;
