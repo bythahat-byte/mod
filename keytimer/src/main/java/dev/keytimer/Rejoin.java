@@ -46,6 +46,7 @@ final class Rejoin {
 	private static net.minecraft.registry.RegistryKey<net.minecraft.world.World> lastDim;
 	private static boolean pauseMenuOpen, lostFromPauseMenu;
 	private static int lobbyRetries;
+	private static long lostAt, manualSince;
 
 	private Rejoin() {
 	}
@@ -78,6 +79,7 @@ final class Rejoin {
 		KeyTimer.suspend();
 		state = State.LOST;
 		lostFromPauseMenu = pauseMenuOpen; // you clicked Disconnect yourself
+		lostAt = System.nanoTime();
 		lobbyRetries = 0;
 		at = System.nanoTime() + 6 * SECOND; // give the disconnect screen a moment to appear
 	}
@@ -151,11 +153,14 @@ final class Rejoin {
 				} else if (now > at) {
 					if (lostFromPauseMenu) {
 						giveUp("you left the server yourself");
-					} else {
+					} else if (fullyDisconnected(client)) {
 						// gone without a disconnect screen and not from the pause menu: still come back
 						checkPlayers = true;
 						schedule(20, "lost the server; rejoining in 20 s");
+					} else if (now > lostAt + 120 * SECOND) {
+						giveUp("never got back into a world");
 					}
+					// otherwise still connected (moving between servers, loading the texture pack): keep waiting
 				}
 			}
 			case WAIT -> {
@@ -163,12 +168,13 @@ final class Rejoin {
 					// you rejoined yourself: carry on once you're through the lobby and in the server
 					lobbyWorld = client.world;
 					savedAt = at;
+					manualSince = now;
 					state = State.MANUAL;
 					status = "you rejoined; waiting until you're in the server";
 					KeyTimer.say(Text.literal("Key Timer: will carry on from step " + "where it stopped once you're in the server"
 							+ (checkPlayers ? " (if no one on your list is online)" : "")).formatted(Formatting.YELLOW));
-				} else if (now >= at && !(client.currentScreen instanceof ConnectScreen)) {
-					connect(client);
+				} else if (now >= at && fullyDisconnected(client)) {
+					connect(client); // only when really off the server, so it never logs in a second time
 				}
 			}
 			case MANUAL -> {
@@ -176,8 +182,8 @@ final class Rejoin {
 					state = State.WAIT; // left again: go back to waiting for the automatic rejoin
 					at = Math.max(savedAt, now + 10 * SECOND);
 					status = "waiting to rejoin";
-				} else if (client.world != lobbyWorld) {
-					arrived(now);
+				} else if (client.world != lobbyWorld || (now - manualSince > 5 * SECOND && nearLastSpot(client))) {
+					arrived(now); // through to the server (or already back where the route was)
 				}
 			}
 			case CONNECTING -> {
@@ -273,6 +279,17 @@ final class Rejoin {
 				return;
 			}
 		}
+	}
+
+	/**
+	 * Really off the server: on the disconnect, title or server list screen with no world. While moving
+	 * between servers (or loading the texture pack) you're still connected, and joining again then
+	 * gives "you are already connected".
+	 */
+	private static boolean fullyDisconnected(MinecraftClient client) {
+		return client.world == null && client.player == null
+				&& (client.currentScreen instanceof DisconnectedScreen || client.currentScreen instanceof TitleScreen
+						|| client.currentScreen instanceof net.minecraft.client.gui.screen.multiplayer.MultiplayerScreen);
 	}
 
 	/** Same dimension and within 48 blocks of where the route was running. */
