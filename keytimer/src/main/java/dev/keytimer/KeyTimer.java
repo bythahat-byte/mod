@@ -78,6 +78,9 @@ public final class KeyTimer implements ClientModInitializer {
 		/** clicker: keep clicking "left" or "right" this many times a second (0 = stop). */
 		String clickButton;
 		Double clickCps;
+		/** harvest: harvest once this % of the field is ripe, and replant every this % (null = 90 / 25). */
+		Integer harvestRipe;
+		Integer harvestReplant;
 
 		Step(String key, double holdSeconds, double waitSeconds) {
 			this.key = key;
@@ -142,6 +145,8 @@ public final class KeyTimer implements ClientModInitializer {
 			step.flickSteps = flickSteps;
 			step.clickButton = clickButton;
 			step.clickCps = clickCps;
+			step.harvestRipe = harvestRipe;
+			step.harvestReplant = harvestReplant;
 			return step;
 		}
 	}
@@ -202,7 +207,7 @@ public final class KeyTimer implements ClientModInitializer {
 	 * After letting go, ground friction keeps you sliding: each tick you move by your velocity and
 	 * it shrinks to 0.546x (0.6 block slipperiness x 0.91). That adds up to velocity / (1 - 0.546).
 	 */
-	private static final double SLIDE_FACTOR = 1.0 / (1.0 - 0.546);
+	static final double SLIDE_FACTOR = 1.0 / (1.0 - 0.546);
 	/** Inventory work for the current step, one click per tick; returns false when finished. */
 	private static java.util.function.BooleanSupplier inventoryWork;
 	private static int inventoryDelay;
@@ -322,6 +327,11 @@ public final class KeyTimer implements ClientModInitializer {
 					return list(ctx.getSource());
 				}))
 				.then(lookForm((ctx, step) -> {
+					config.steps.add(step);
+					save();
+					return list(ctx.getSource());
+				}))
+				.then(harvestForm((ctx, step) -> {
 					config.steps.add(step);
 					save();
 					return list(ctx.getSource());
@@ -637,6 +647,16 @@ public final class KeyTimer implements ClientModInitializer {
 			tickLoot(client, now);
 			return;
 		}
+		if (Harvest.active) {
+			Harvest.tick(client, now);
+			if (Harvest.failed) {
+				stop(KeyTimer::actionBar);
+			} else if (Harvest.finished()) {
+				Harvest.stop(client);
+				nextStepAt = now + harvestWaitNanos;
+			}
+			return;
+		}
 		if (useHit != null) {
 			client.interactionManager.interactBlock(client.player, net.minecraft.util.Hand.MAIN_HAND, useHit);
 			client.player.swingHand(net.minecraft.util.Hand.MAIN_HAND);
@@ -784,6 +804,15 @@ public final class KeyTimer implements ClientModInitializer {
 			lootEmptied = 0;
 			lootFull = false;
 			looting = true;
+			return;
+		}
+		if ("harvest".equals(step.action)) {
+			stepIndex++;
+			harvestWaitNanos = (long) (step.waitSeconds * 1_000_000_000L);
+			Harvest.begin(client, step);
+			if (!Harvest.active) {
+				nextStepAt = now + harvestWaitNanos;
+			}
 			return;
 		}
 		if ("loopto".equals(step.action)) {
@@ -1484,7 +1513,7 @@ public final class KeyTimer implements ClientModInitializer {
 		moveDeadline = System.nanoTime() + (long) ((step.blocks / 2.0 + 2.0) * 1_000_000_000L);
 	}
 
-	private static void setWalkKeys(MinecraftClient client, boolean w, boolean a, boolean s, boolean d) {
+	static void setWalkKeys(MinecraftClient client, boolean w, boolean a, boolean s, boolean d) {
 		client.options.forwardKey.setPressed(w);
 		client.options.leftKey.setPressed(a);
 		client.options.backKey.setPressed(s);
@@ -1568,12 +1597,13 @@ public final class KeyTimer implements ClientModInitializer {
 	/** useat: the click to make on the next tick (after turning to face the block). */
 	private static net.minecraft.util.hit.BlockHitResult useHit;
 	private static long useWaitNanos;
+	private static long harvestWaitNanos;
 
-	private static boolean isChest(net.minecraft.block.BlockState st) {
+	static boolean isChest(net.minecraft.block.BlockState st) {
 		return st.getBlock() instanceof net.minecraft.block.ChestBlock;
 	}
 
-	private static net.minecraft.util.math.BlockPos otherHalf(net.minecraft.block.BlockState st, net.minecraft.util.math.BlockPos p) {
+	static net.minecraft.util.math.BlockPos otherHalf(net.minecraft.block.BlockState st, net.minecraft.util.math.BlockPos p) {
 		if (!isChest(st)) {
 			return null;
 		}
@@ -1701,7 +1731,7 @@ public final class KeyTimer implements ClientModInitializer {
 	}
 
 	/** Where to aim at chest {@code c} from {@code eye} so nothing is in the way, or null if it can't be seen from there. */
-	private static net.minecraft.util.math.Vec3d lootAimPoint(MinecraftClient client, net.minecraft.util.math.BlockPos c, net.minecraft.util.math.Vec3d eye) {
+	static net.minecraft.util.math.Vec3d lootAimPoint(MinecraftClient client, net.minecraft.util.math.BlockPos c, net.minecraft.util.math.Vec3d eye) {
 		net.minecraft.client.world.ClientWorld w = client.world;
 		net.minecraft.util.math.BlockPos other = otherHalf(w.getBlockState(c), c);
 		double x = c.getX(), y = c.getY(), z = c.getZ();
@@ -2265,6 +2295,7 @@ public final class KeyTimer implements ClientModInitializer {
 		lootRetried = false;
 		lootEmptiedTotal = 0;
 		lootFinished = false;
+		Harvest.reset();
 		running = true;
 		stepIndex = firstStep - 1;
 		nextStepAt = 0; // first key right away
@@ -2363,6 +2394,7 @@ public final class KeyTimer implements ClientModInitializer {
 			stopMineKeys(MinecraftClient.getInstance());
 		}
 		useHit = null;
+		Harvest.stop(MinecraftClient.getInstance());
 		if (looting) {
 			looting = false;
 			MinecraftClient mc = MinecraftClient.getInstance();
@@ -2466,6 +2498,8 @@ public final class KeyTimer implements ClientModInitializer {
 					: "mine".equals(s.action) ? "mine everything from " + s.mineX1 + " " + s.mineY1 + " " + s.mineZ1 + " to " + s.mineX2 + " " + s.mineY2 + " " + s.mineZ2
 					: "loot".equals(s.action) ? "empty every chest from " + s.mineX1 + " " + s.mineY1 + " " + s.mineZ1 + " to " + s.mineX2 + " " + s.mineY2 + " " + s.mineZ2 + " of " + s.item.replace("name:", "").replace("|", " / ") + " until the inventory is full"
 					: "useat".equals(s.action) ? "turn to and right-click the block at " + s.mineX1 + " " + s.mineY1 + " " + s.mineZ1
+					: "harvest".equals(s.action) ? "harvest the wheat field " + (s.mineX1 != null ? "from " + s.mineX1 + " " + s.mineY1 + " " + s.mineZ1 + " to " + s.mineX2 + " " + s.mineY2 + " " + s.mineZ2 : "you're standing in")
+							+ " at " + (s.harvestRipe != null ? s.harvestRipe : 90) + "% ripe, replanting every " + (s.harvestReplant != null ? s.harvestReplant : 25) + "%" + (s.stacks == 1 ? ", once" : ", forever")
 					: "loopto".equals(s.action) ? "go back to step " + s.stacks + " until every loot chest is empty"
 					: "walkto".equals(s.action) ? "walk to x " + trim(s.walkX) + ", z " + trim(s.walkZ) + (s.walkTolerance != null ? " (within " + trim(s.walkTolerance) + ")" : "")
 					: "leaveifnone".equals(s.action) ? "leave the server if you have no " + s.item.replace("name:", "").replace("|", " / ")
@@ -2490,7 +2524,7 @@ public final class KeyTimer implements ClientModInitializer {
 				+ "   leave when out: " + (config.leaveItem == null ? "off"
 						: (config.leaveItem.startsWith("name:") ? config.leaveItem.substring(5) : config.leaveItem)
 						+ (config.leaveBelow > 1 ? " (below " + config.leaveBelow + ")" : ""))
-				+ "   /keytimer start [save] [step] | startat <step> | stop | add | hold | move | wait | look | goto | refill | drop | stash | chest | deposit | flick | clicker | select | slot | crafthay | repeat | edit <n> | insert <n> | remove <n> | clear | loop | save | load | saves").formatted(Formatting.DARK_GRAY));
+				+ "   /keytimer start [save] [step] | startat <step> | stop | add | hold | move | wait | look | goto | refill | drop | stash | chest | deposit | flick | clicker | select | slot | crafthay | harvest | repeat | edit <n> | insert <n> | remove <n> | clear | loop | save | load | saves").formatted(Formatting.DARK_GRAY));
 		return 1;
 	}
 
@@ -2568,6 +2602,7 @@ public final class KeyTimer implements ClientModInitializer {
 							step.action = "useat";
 							return action.run(ctx, step);
 						}))))))
+				.then(harvestForm(action))
 				.then(literal("loopto").then(argument("step", IntegerArgumentType.integer(1, 10000))
 						.then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400)).executes(ctx -> {
 							Step step = Step.inventory("loopto", null, DoubleArgumentType.getDouble(ctx, "waitSeconds"));
@@ -2613,6 +2648,44 @@ public final class KeyTimer implements ClientModInitializer {
 								action.run(ctx, Step.inventory("select", StringArgumentType.getString(ctx, "items").trim(),
 										DoubleArgumentType.getDouble(ctx, "waitSeconds")))))))
 				.then(gotoForm(action));
+	}
+
+	private static Step harvestStep(double wait, boolean once, Integer ripe, Integer replant) {
+		Step step = Step.inventory("harvest", null, wait);
+		step.stacks = once ? 1 : 0;
+		step.harvestRipe = ripe;
+		step.harvestReplant = replant;
+		return step;
+	}
+
+	/**
+	 * harvest [once] <wait> | harvest custom <ripe%> <replant%> <once> <wait> | harvest box x1 y1 z1 x2 y2 z2 <wait>:
+	 * farm the wheat field (found from where you stand, or the box) on its own.
+	 */
+	private static com.mojang.brigadier.builder.LiteralArgumentBuilder<FabricClientCommandSource> harvestForm(StepAction action) {
+		return literal("harvest")
+				.then(literal("once").then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400)).executes(ctx ->
+						action.run(ctx, harvestStep(DoubleArgumentType.getDouble(ctx, "waitSeconds"), true, null, null)))))
+				.then(literal("custom").then(argument("ripePercent", IntegerArgumentType.integer(1, 100))
+						.then(argument("replantPercent", IntegerArgumentType.integer(1, 100))
+								.then(argument("once", BoolArgumentType.bool())
+										.then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400)).executes(ctx ->
+												action.run(ctx, harvestStep(DoubleArgumentType.getDouble(ctx, "waitSeconds"), BoolArgumentType.getBool(ctx, "once"),
+														IntegerArgumentType.getInteger(ctx, "ripePercent"), IntegerArgumentType.getInteger(ctx, "replantPercent")))))))))
+				.then(literal("box").then(argument("x1", IntegerArgumentType.integer()).then(argument("y1", IntegerArgumentType.integer()).then(argument("z1", IntegerArgumentType.integer())
+						.then(argument("x2", IntegerArgumentType.integer()).then(argument("y2", IntegerArgumentType.integer()).then(argument("z2", IntegerArgumentType.integer())
+								.then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400)).executes(ctx -> {
+									Step step = harvestStep(DoubleArgumentType.getDouble(ctx, "waitSeconds"), false, null, null);
+									step.mineX1 = IntegerArgumentType.getInteger(ctx, "x1");
+									step.mineY1 = IntegerArgumentType.getInteger(ctx, "y1");
+									step.mineZ1 = IntegerArgumentType.getInteger(ctx, "z1");
+									step.mineX2 = IntegerArgumentType.getInteger(ctx, "x2");
+									step.mineY2 = IntegerArgumentType.getInteger(ctx, "y2");
+									step.mineZ2 = IntegerArgumentType.getInteger(ctx, "z2");
+									return action.run(ctx, step);
+								})))))))))
+				.then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400)).executes(ctx ->
+						action.run(ctx, harvestStep(DoubleArgumentType.getDouble(ctx, "waitSeconds"), false, null, null))));
 	}
 
 	/** "look <yaw> <wait>" or "look <yaw> <pitch> <wait>": turn to face an exact direction (F3 "Facing" numbers). */
@@ -2897,6 +2970,8 @@ public final class KeyTimer implements ClientModInitializer {
 					: "mine".equals(s.action) ? "mine everything from " + s.mineX1 + " " + s.mineY1 + " " + s.mineZ1 + " to " + s.mineX2 + " " + s.mineY2 + " " + s.mineZ2
 					: "loot".equals(s.action) ? "empty every chest from " + s.mineX1 + " " + s.mineY1 + " " + s.mineZ1 + " to " + s.mineX2 + " " + s.mineY2 + " " + s.mineZ2 + " of " + s.item.replace("name:", "").replace("|", " / ") + " until the inventory is full"
 					: "useat".equals(s.action) ? "turn to and right-click the block at " + s.mineX1 + " " + s.mineY1 + " " + s.mineZ1
+					: "harvest".equals(s.action) ? "harvest the wheat field " + (s.mineX1 != null ? "from " + s.mineX1 + " " + s.mineY1 + " " + s.mineZ1 + " to " + s.mineX2 + " " + s.mineY2 + " " + s.mineZ2 : "you're standing in")
+							+ " at " + (s.harvestRipe != null ? s.harvestRipe : 90) + "% ripe, replanting every " + (s.harvestReplant != null ? s.harvestReplant : 25) + "%" + (s.stacks == 1 ? ", once" : ", forever")
 					: "loopto".equals(s.action) ? "go back to step " + s.stacks + " until every loot chest is empty"
 					: "walkto".equals(s.action) ? "walk to x " + trim(s.walkX) + ", z " + trim(s.walkZ) + (s.walkTolerance != null ? " (within " + trim(s.walkTolerance) + ")" : "")
 					: "leaveifnone".equals(s.action) ? "leave the server if you have no " + s.item.replace("name:", "").replace("|", " / ")

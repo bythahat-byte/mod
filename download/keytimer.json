@@ -3825,6 +3825,22 @@
       "loop": false,
       "leaveItem": null,
       "leaveBelow": 1
+    },
+    "wheat": {
+      "steps": [
+        {
+          "key": null,
+          "holdSeconds": 0,
+          "waitSeconds": 1.0,
+          "blocks": 0,
+          "action": "harvest",
+          "stacks": 0,
+          "harvestRipe": 90,
+          "harvestReplant": 25
+        }
+      ],
+      "loop": true,
+      "leaveBelow": 1
     }
   },
   "leaveItem": null,

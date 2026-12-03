@@ -63,6 +63,36 @@ Some servers don't allow macros; check their rules.
 /keytimer delete 1      delete save "1"
 ```
 
+## Harvesting a wheat field
+
+```
+/keytimer start wheat                     the ready-made save: stand in the field and run this
+/keytimer harvest 1                       add a harvest step (finds the field you're standing in)
+/keytimer harvest once 1                  harvest and replant one time, then go to the next step
+/keytimer harvest custom 90 25 false 1    harvest at 90% ripe, replant every 25%, keep going forever
+/keytimer harvest box 100 70 200 320 70 330 1   give the field's corners instead of finding it
+```
+Stand on (or right next to) the farmland when it starts. It finds the whole field (it hops over 1-block
+paths, walls and water lines), then:
+
+- **Waits** until 90% of the farmland has fully grown wheat. It shows the % on the action bar.
+- **Gets a scythe** from the chests on the north side of the field if you don't have one. If a chest has
+  none, it tries the next one. With no scythe anywhere, it harvests by hand and checks again in 10 minutes.
+  It watches which crops break with each swing and works out which way the scythe's 3x1 cut goes.
+- **Harvests in 3-wide lanes**, walking along the middle row so the scythe cuts all 3 rows and you walk
+  over the drops. It only cuts fully grown wheat and leaves young crops alone.
+- **Replants** after every 25% of the field. If you can't carry that many seeds, it replants sooner
+  (it keeps at most half your free slots for seeds). Then it goes back to the lane it left.
+- **Empties into the stream** when your inventory is full. It walks to the water on the south side, faces
+  it, throws in the wheat and any seeds you won't need for replanting, then walks back to where it stopped.
+- When nothing ripe is left, it replants the rest, empties the wheat, and waits for the next harvest.
+
+It tries to look like a person: it turns smoothly instead of snapping, varies the time between swings
+(about 5-6 a second), takes short breaks, walks while it cuts, never jumps (jumping tramples
+farmland), and slows down by itself if the server starts undoing breaks. Auto-rejoin works with it too.
+A half-done harvest carries on after a rejoin. Your render distance needs to cover the field, or it
+works on the part it can see and gets the rest as it walks there.
+
 ## Mining an area
 
 ```
