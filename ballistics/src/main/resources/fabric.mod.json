@@ -1,0 +1,19 @@
+{
+	"schemaVersion": 1,
+	"id": "ballistics",
+	"version": "${version}",
+	"name": "Ballista Trajectory",
+	"description": "Shows where a ballista bolt will land. Learns the bolt's speed, drop and drag from your own shots.",
+	"authors": ["bythahat"],
+	"license": "MIT",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["dev.ballistics.Ballistics"]
+	},
+	"depends": {
+		"fabricloader": ">=0.17.0",
+		"minecraft": "~1.21.11",
+		"java": ">=21",
+		"fabric-api": "*"
+	}
+}
