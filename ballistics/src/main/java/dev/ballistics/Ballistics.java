@@ -8,10 +8,17 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallba
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderContext;
+import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.render.RenderLayer;
+import net.minecraft.client.render.RenderLayers;
+import net.minecraft.client.render.VertexConsumer;
+import net.minecraft.client.render.VertexConsumerProvider;
+import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
@@ -21,8 +28,6 @@ import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.decoration.ArmorStandEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
-import net.minecraft.particle.DustParticleEffect;
-import net.minecraft.particle.ParticleTypes;
 import net.minecraft.text.Text;
 import net.minecraft.util.Formatting;
 import net.minecraft.util.Identifier;
@@ -49,7 +54,7 @@ import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.arg
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.literal;
 
 /**
- * Ballista trajectory: draws the arc a bolt will fly (with particles only you can see) and where it lands.
+ * Ballista trajectory: draws the arc a bolt will fly (a thin line only you can see) and where it lands.
  *
  * The server's ballista is a plugin, so its bolt speed, drop and drag aren't known up front: the mod watches the
  * bolts you fire (anything that flies off from right next to you, roughly where you're looking) and fits those
@@ -110,6 +115,7 @@ public final class Ballistics implements ClientModInitializer {
 	private static final List<Vec3d> arc = new ArrayList<>();
 	private static Vec3d impact;
 	private static int flightTicks;
+	private static boolean showing;
 
 	@Override
 	public void onInitializeClient() {
@@ -118,6 +124,7 @@ public final class Ballistics implements ClientModInitializer {
 		KeyBinding.Category category = KeyBinding.Category.create(Identifier.of("ballistics", "main"));
 		toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding("key.ballistics.toggle", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_UNKNOWN, category));
 		ClientTickEvents.END_CLIENT_TICK.register(Ballistics::tick);
+		WorldRenderEvents.AFTER_ENTITIES.register(Ballistics::render);
 		ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> dispatcher.register(literal("ballista")
 				.executes(ctx -> info(ctx.getSource()))
 				.then(literal("on").executes(ctx -> { config.enabled = true; save(); return info(ctx.getSource()); }))
@@ -235,6 +242,7 @@ public final class Ballistics implements ClientModInitializer {
 		}
 		watchShots(w, p);
 		boolean act = active(p);
+		showing = act;
 		if (act) {
 			preview(client, p);
 		}
@@ -415,6 +423,71 @@ public final class Ballistics implements ClientModInitializer {
 		flightTicks = 600;
 	}
 
+	/** Draws the arc as one thin solid line, worked out again every frame so it follows your aim smoothly. */
+	private static void render(WorldRenderContext ctx) {
+		MinecraftClient client = MinecraftClient.getInstance();
+		ClientPlayerEntity p = client.player;
+		if (!showing || p == null || client.world == null || !config.enabled) {
+			return;
+		}
+		VertexConsumerProvider vcp = ctx.consumers();
+		if (vcp == null) {
+			return;
+		}
+		Vec3d cam = ctx.worldState().cameraRenderState.pos;
+		Model m = model();
+		Vec3d eye = client.options.getPerspective().isFirstPerson() ? cam : p.getEyePos();
+		float yaw = p.getYaw(), pitch = p.getPitch();
+		simulate(client.world, p, m, origin(m, eye, yaw), launch(m, yaw, pitch));
+		if (arc.size() < 2) {
+			return;
+		}
+		boolean learned = config.last != null && config.models.containsKey(config.last);
+		int color = learned ? 0xFFFF4040 : 0xFFFFAA00;
+		RenderLayer layer = RenderLayers.lines();
+		VertexConsumer vc = vcp.getBuffer(layer);
+		MatrixStack ms = ctx.matrices();
+		ms.push();
+		MatrixStack.Entry e = ms.peek();
+		for (int i = 1; i < arc.size(); i++) {
+			Vec3d a = arc.get(i - 1), b = arc.get(i);
+			// don't start the line right in your face
+			if (b.distanceTo(eye) < 2.0) {
+				continue;
+			}
+			if (a.distanceTo(eye) < 2.0) {
+				a = a.add(b.subtract(a).multiply(0.5));
+			}
+			line(vc, e, cam, a, b, color);
+		}
+		if (impact != null) {
+			// a small square on the landing spot
+			double r = 0.6, y = impact.y + 0.05;
+			Vec3d c1 = new Vec3d(impact.x - r, y, impact.z - r), c2 = new Vec3d(impact.x + r, y, impact.z - r);
+			Vec3d c3 = new Vec3d(impact.x + r, y, impact.z + r), c4 = new Vec3d(impact.x - r, y, impact.z + r);
+			int g = 0xFF40FF40;
+			line(vc, e, cam, c1, c2, g);
+			line(vc, e, cam, c2, c3, g);
+			line(vc, e, cam, c3, c4, g);
+			line(vc, e, cam, c4, c1, g);
+		}
+		ms.pop();
+		if (vcp instanceof VertexConsumerProvider.Immediate imm) {
+			imm.draw(layer);
+		}
+	}
+
+	private static void line(VertexConsumer vc, MatrixStack.Entry e, Vec3d cam, Vec3d a, Vec3d b, int argb) {
+		Vec3d d = b.subtract(a);
+		double len = d.length();
+		if (len < 1e-6) {
+			return;
+		}
+		float nx = (float) (d.x / len), ny = (float) (d.y / len), nz = (float) (d.z / len);
+		vc.vertex(e, (float) (a.x - cam.x), (float) (a.y - cam.y), (float) (a.z - cam.z)).color(argb).normal(e, nx, ny, nz).lineWidth(2.5f);
+		vc.vertex(e, (float) (b.x - cam.x), (float) (b.y - cam.y), (float) (b.z - cam.z)).color(argb).normal(e, nx, ny, nz).lineWidth(2.5f);
+	}
+
 	private static void preview(MinecraftClient client, ClientPlayerEntity p) {
 		ClientWorld w = client.world;
 		Model m = model();
@@ -422,32 +495,6 @@ public final class Ballistics implements ClientModInitializer {
 		float yaw = p.getYaw(), pitch = p.getPitch();
 		Vec3d start = origin(m, eye, yaw);
 		simulate(w, p, m, start, launch(m, yaw, pitch));
-
-		// the arc: a dotted line, a dot every ~1.5 blocks (refreshed every other tick)
-		if (tickCount % 2 == 0) {
-			boolean learned = config.last != null && config.models.containsKey(config.last);
-			DustParticleEffect dot = new DustParticleEffect(learned ? 0xFF4040 : 0xFFAA00, 0.9f);
-			double acc = 0;
-			for (int i = 1; i < arc.size(); i++) {
-				Vec3d a = arc.get(i - 1), b = arc.get(i);
-				double len = a.distanceTo(b);
-				for (double s = 1.5 - acc; s < len; s += 1.5) {
-					Vec3d q = a.add(b.subtract(a).multiply(s / len));
-					if (q.distanceTo(eye) > 2.5) {
-						w.addParticleClient(dot, true, true, q.x, q.y, q.z, 0, 0, 0);
-					}
-				}
-				acc = (acc + len) % 1.5;
-			}
-			if (impact != null) {
-				DustParticleEffect ring = new DustParticleEffect(0x40FF40, 1.4f);
-				for (int k = 0; k < 16; k++) {
-					double an = Math.PI * 2 * k / 16;
-					w.addParticleClient(ring, true, true, impact.x + Math.cos(an) * 1.2, impact.y + 0.1, impact.z + Math.sin(an) * 1.2, 0, 0, 0);
-				}
-				w.addParticleClient(ParticleTypes.END_ROD, true, true, impact.x, impact.y + 0.2, impact.z, 0, 0.02, 0);
-			}
-		}
 
 		// numbers on the action bar
 		if (tickCount % 5 == 0) {

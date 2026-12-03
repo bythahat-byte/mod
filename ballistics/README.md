@@ -1,6 +1,6 @@
 # Ballista Trajectory
 
-Shows where your ballista bolt will land on mc.mvndicraft.net: a red dotted arc (particles only you can see),
+Shows where your ballista bolt will land on mc.mvndicraft.net: a thin solid line along the flight path (only you can see it),
 a green ring where it hits, and the distance, landing spot and flight time on the action bar.
 
 The ballista is a server plugin, so the bolt's speed, drop and drag aren't published anywhere. Instead the mod
