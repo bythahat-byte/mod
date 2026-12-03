@@ -24,6 +24,7 @@ jobs:
       - run: ./gradlew -p autodrop build --stacktrace
       - run: ./gradlew -p safelogout build --stacktrace
       - run: ./gradlew -p printer build --stacktrace
+      - run: ./gradlew -p ballistics build --stacktrace
       - name: Check mixin target exists
         run: |
           jar=$(find ~/.gradle/caches .gradle -path '*minecraft*' -name '*.jar' 2>/dev/null | grep -i -E 'clientonly|merged|client' | grep -v sources | head -20)
@@ -44,6 +45,7 @@ jobs:
             autodrop/build/libs/*.jar
             safelogout/build/libs/*.jar
             printer/build/libs/*.jar
+            ballistics/build/libs/*.jar
       - name: Commit jar to download/ folder
         if: github.event_name == 'push'
         run: |
@@ -59,6 +61,7 @@ jobs:
           cp autodrop/build/libs/autodrop-*.jar download/autodrop-1.21.11.jar
           cp safelogout/build/libs/safelogout-*.jar download/safelogout-1.21.11.jar
           cp printer/build/libs/printer-*.jar download/printer-1.21.11.jar
+          cp ballistics/build/libs/ballistics-*.jar download/ballistics-1.21.11.jar
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add download/
