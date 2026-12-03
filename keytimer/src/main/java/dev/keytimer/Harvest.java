@@ -583,6 +583,10 @@ final class Harvest {
 					}
 					hold(client, Harvest::isTool, -1);
 				}
+				if (phase == P_REPLANT && !replantOn()) {
+					endReplant(client, now, "turned off");
+					return;
+				}
 				if (phase == P_REPLANT && !inv.getStack(inv.getSelectedSlot()).isOf(Items.WHEAT_SEEDS)) {
 					if (!hold(client, s -> s.isOf(Items.WHEAT_SEEDS), toolSlot(inv))) {
 						endReplant(client, now, "out of seeds");
@@ -625,7 +629,7 @@ final class Harvest {
 		}
 		if (season && ripe == 0) {
 			// every ripe crop is cut: replant, empty the inventory, then wait for the next one
-			if (empty > 0 && count(inv, Items.WHEAT_SEEDS) > 0) {
+			if (replantOn() && empty > 0 && count(inv, Items.WHEAT_SEEDS) > 0) {
 				startReplant(client, now);
 				return;
 			}
@@ -645,7 +649,7 @@ final class Harvest {
 				return;
 			}
 		}
-		if (empty > 0 && count(inv, Items.WHEAT_SEEDS) > 0) {
+		if (replantOn() && empty > 0 && count(inv, Items.WHEAT_SEEDS) > 0) {
 			startReplant(client, now); // plant the gaps while it grows
 			return;
 		}
@@ -1113,7 +1117,15 @@ final class Harvest {
 
 	// ================================================================ replanting
 
+	/** /keytimer harvest replant on|off (on by default). */
+	static boolean replantOn() {
+		return KeyTimer.config().harvestReplant;
+	}
+
 	private static boolean shouldReplant(PlayerInventory inv) {
+		if (!replantOn()) {
+			return false;
+		}
 		if (empty <= 0 || count(inv, Items.WHEAT_SEEDS) == 0) {
 			return false;
 		}
@@ -1249,7 +1261,7 @@ final class Harvest {
 					dumpDelay--;
 					return;
 				}
-				int reserve = Math.min(seedCap(inv), empty + (season ? 128 : 0));
+				int reserve = replantOn() ? Math.min(seedCap(inv), empty + (season ? 128 : 0)) : 0; // not replanting: throw all the seeds in too
 				int seeds = count(inv, Items.WHEAT_SEEDS);
 				int slot = -1;
 				for (int i = 0; i < 36 && slot < 0; i++) {

@@ -175,6 +175,8 @@ public final class KeyTimer implements ClientModInitializer {
 		int lobbyHotbarSlot = 5;
 		int lobbyMenuSlot = 11;
 		int safeLogoutWaitMinutes = 30;
+		/** harvest steps replant the field (off = only cut and empty into the stream). */
+		boolean harvestReplant = true;
 	}
 
 	private static List<Step> copySteps(List<Step> steps) {
@@ -2650,6 +2652,13 @@ public final class KeyTimer implements ClientModInitializer {
 				.then(gotoForm(action));
 	}
 
+	private static int harvestReplantStatus(FabricClientCommandSource source) {
+		source.sendFeedback(config.harvestReplant
+				? Text.literal("Harvest replanting is ON: it replants the field and keeps enough seeds for it").formatted(Formatting.GREEN)
+				: Text.literal("Harvest replanting is OFF: it only cuts, and throws the seeds into the stream with the wheat").formatted(Formatting.YELLOW));
+		return 1;
+	}
+
 	private static Step harvestStep(double wait, boolean once, Integer ripe, Integer replant) {
 		Step step = Step.inventory("harvest", null, wait);
 		step.stacks = once ? 1 : 0;
@@ -2664,6 +2673,11 @@ public final class KeyTimer implements ClientModInitializer {
 	 */
 	private static com.mojang.brigadier.builder.LiteralArgumentBuilder<FabricClientCommandSource> harvestForm(StepAction action) {
 		return literal("harvest")
+				.then(literal("replant")
+						.executes(ctx -> harvestReplantStatus(ctx.getSource()))
+						.then(literal("on").executes(ctx -> { config.harvestReplant = true; save(); return harvestReplantStatus(ctx.getSource()); }))
+						.then(literal("off").executes(ctx -> { config.harvestReplant = false; save(); return harvestReplantStatus(ctx.getSource()); }))
+						.then(literal("toggle").executes(ctx -> { config.harvestReplant = !config.harvestReplant; save(); return harvestReplantStatus(ctx.getSource()); })))
 				.then(literal("once").then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400)).executes(ctx ->
 						action.run(ctx, harvestStep(DoubleArgumentType.getDouble(ctx, "waitSeconds"), true, null, null)))))
 				.then(literal("custom").then(argument("ripePercent", IntegerArgumentType.integer(1, 100))
