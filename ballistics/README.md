@@ -4,15 +4,15 @@ Shows where your ballista bolt will land on mc.mvndicraft.net: a thin solid line
 a green ring where it hits, and the distance, landing spot and flight time on the action bar.
 
 The ballista is a server plugin, so the bolt's speed, drop and drag aren't published anywhere. Instead the mod
-**learns them from your own shots**: mount a ballista and fire one bolt, and it fits the numbers from how that
+**learns them from your own shots**: right-click a ballista to load it, left-click to fire one bolt, and it fits the numbers from how that
 bolt actually flew. Every later shot refines them. Until then the arc is orange and only a guess.
 
-It shows while you're riding something (mounted on the ballista) or holding an item with "bolt" in its name.
+It shows once you right-click a ballista (while you stay within 10 blocks of it), while riding something, or while holding an item with "bolt" in its name. After two shots it works out whether bolts follow where you look or the way the ballista itself faces, and uses whichever matches.
 
 ```
 /ballista                     status and what it has learned
 /ballista on | off            turn it on/off (or bind "Toggle trajectory" in Controls)
-/ballista always on | off     show it all the time, not just while mounted
+/ballista always on | off     show it all the time, not just at a ballista
 /ballista target here         target = the block you're looking at (up to 600 blocks)
 /ballista target <x> <y> <z>  target = those coordinates
 /ballista target clear

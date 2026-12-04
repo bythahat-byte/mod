@@ -8,6 +8,8 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallba
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.world.WorldRenderEvents;
 import net.fabricmc.loader.api.FabricLoader;
@@ -29,6 +31,7 @@ import net.minecraft.entity.decoration.ArmorStandEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.text.Text;
+import net.minecraft.util.ActionResult;
 import net.minecraft.util.Formatting;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.hit.BlockHitResult;
@@ -70,6 +73,11 @@ public final class Ballistics implements ClientModInitializer {
 		/** Launch direction compared to where you look (degrees), and where it starts compared to your eyes (forward/right/up). */
 		double yawOffset, pitchOffset, fwd, right, up;
 		int shots;
+		/** The same, but compared to the ballista itself (its position and the way it faces). */
+		double mYaw, mPitch, mFwd, mRight, mUp;
+		int mShots;
+		/** How much the aim offset wobbles from shot to shot in each frame (degrees); the steadier one is the one the bolt really follows. */
+		double lookDev = 999, machDev = 999;
 	}
 
 	public static final class Config {
@@ -92,6 +100,9 @@ public final class Ballistics implements ClientModInitializer {
 		final List<Vec3d> pts = new ArrayList<>();
 		final Vec3d eye;
 		final float yaw, pitch;
+		/** Fired from the ballista you clicked: its position and facing at that moment (null if not). */
+		Vec3d mPos;
+		float mYaw, mPitch;
 		int still;
 
 		Track(Entity e, String type, Vec3d eye, float yaw, float pitch) {
@@ -110,6 +121,9 @@ public final class Ballistics implements ClientModInitializer {
 	private static float prevYaw, prevPitch;
 	private static boolean prevActive;
 	private static int tickCount;
+	/** The ballista you last right-clicked, and when you last left-clicked (fired) it. */
+	private static Entity ballista;
+	private static int fireTick = -10000;
 
 	// --------------------------------------------------------------- preview
 	private static final List<Vec3d> arc = new ArrayList<>();
@@ -125,6 +139,20 @@ public final class Ballistics implements ClientModInitializer {
 		toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding("key.ballistics.toggle", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_UNKNOWN, category));
 		ClientTickEvents.END_CLIENT_TICK.register(Ballistics::tick);
 		WorldRenderEvents.AFTER_ENTITIES.register(Ballistics::render);
+		// right-click a ballista to load it: remember which one it is
+		UseEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
+			if (world.isClient() && !(entity instanceof PlayerEntity)) {
+				ballista = entity;
+			}
+			return ActionResult.PASS;
+		});
+		// left-click it to fire
+		AttackEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
+			if (world.isClient() && ballista != null && (entity == ballista || entity.squaredDistanceTo(ballista) < 9)) {
+				fireTick = tickCount;
+			}
+			return ActionResult.PASS;
+		});
 		ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> dispatcher.register(literal("ballista")
 				.executes(ctx -> info(ctx.getSource()))
 				.then(literal("on").executes(ctx -> { config.enabled = true; save(); return info(ctx.getSource()); }))
@@ -181,14 +209,15 @@ public final class Ballistics implements ClientModInitializer {
 
 	private static int info(FabricClientCommandSource src) {
 		src.sendFeedback(Text.literal("Ballista trajectory: " + (config.enabled ? "on" : "off")
-				+ (config.always ? " (always shown)" : " (shown while mounted or holding a bolt)")).formatted(Formatting.GOLD));
+				+ (config.always ? " (always shown)" : " (shown at the ballista you right-clicked, while mounted, or holding a bolt)")).formatted(Formatting.GOLD));
 		if (config.models.isEmpty()) {
-			src.sendFeedback(Text.literal("  Nothing learned yet: mount a ballista and fire one bolt.").formatted(Formatting.GRAY));
+			src.sendFeedback(Text.literal("  Nothing learned yet: right-click a ballista to load it, then left-click to fire a bolt.").formatted(Formatting.GRAY));
 		}
 		for (Map.Entry<String, Model> e : config.models.entrySet()) {
 			Model m = e.getValue();
-			src.sendFeedback(Text.literal(String.format(Locale.ROOT, "  %s%s: %.2f blocks/tick, drop %.4f, drag %.4f, aim offset %.1f / %.1f deg, %d shots",
-					e.getKey(), e.getKey().equals(config.last) ? " (in use)" : "", m.speed, m.gravity, m.drag, m.yawOffset, m.pitchOffset, m.shots))
+			src.sendFeedback(Text.literal(String.format(Locale.ROOT, "  %s%s: %.2f blocks/tick, drop %.4f, drag %.4f, %d shots, aimed by %s",
+					e.getKey(), e.getKey().equals(config.last) ? " (in use)" : "", m.speed, m.gravity, m.drag, m.shots,
+					m.mShots >= 2 && m.machDev < m.lookDev ? "the ballista's facing" : "where you look"))
 					.formatted(Formatting.WHITE));
 		}
 		src.sendFeedback(Text.literal("  /ballista on | off | always on|off | target <x y z> | target here | target clear | reset").formatted(Formatting.DARK_GRAY));
@@ -201,12 +230,24 @@ public final class Ballistics implements ClientModInitializer {
 		if (!config.enabled) {
 			return false;
 		}
-		if (config.always || p.hasVehicle()) {
+		if (config.always || p.hasVehicle() || machineValid(p)) {
 			return true;
 		}
 		ItemStack s = p.getMainHandStack();
 		String name = s.isEmpty() ? "" : s.getName().getString().toLowerCase(Locale.ROOT);
 		return name.contains("bolt") || name.contains("ballista");
+	}
+
+	/** The ballista you clicked is still there and you're standing at it. */
+	private static boolean machineValid(ClientPlayerEntity p) {
+		if (ballista == null || ballista.isRemoved() || p == null) {
+			return false;
+		}
+		return ballista.squaredDistanceTo(p) < 100;
+	}
+
+	private static Vec3d machinePos() {
+		return new Vec3d(ballista.getX(), ballista.getY(), ballista.getZ());
 	}
 
 	private static void tick(MinecraftClient client) {
@@ -222,6 +263,7 @@ public final class Ballistics implements ClientModInitializer {
 		ClientWorld w = client.world;
 		if (p == null || w == null) {
 			lastWorld = null;
+			ballista = null;
 			tracks.clear();
 			seen.clear();
 			return;
@@ -230,6 +272,7 @@ public final class Ballistics implements ClientModInitializer {
 		if (w != lastWorld) {
 			// a new world: everything already there isn't a shot of yours
 			lastWorld = w;
+			ballista = null;
 			seen.clear();
 			tracks.clear();
 			for (Entity e : w.getEntities()) {
@@ -270,15 +313,21 @@ public final class Ballistics implements ClientModInitializer {
 			if (!seen.add(id)) {
 				continue;
 			}
-			if (!prevActive || !candidate(e, p)) {
+			if (!candidate(e, p) || e == ballista) {
 				continue;
 			}
 			Vec3d pos = new Vec3d(e.getX(), e.getY(), e.getZ());
-			if (pos.distanceTo(prevEye) > 8) {
+			boolean fromMachine = machineValid(p) && tickCount - fireTick <= 60 && pos.distanceTo(machinePos()) < 6;
+			if (!fromMachine && (!prevActive || pos.distanceTo(prevEye) > 8)) {
 				continue;
 			}
 			String type = net.minecraft.registry.Registries.ENTITY_TYPE.getId(e.getType()).toString();
 			Track t = new Track(e, type, prevEye, prevYaw, prevPitch);
+			if (fromMachine) {
+				t.mPos = machinePos();
+				t.mYaw = ballista.getYaw();
+				t.mPitch = ballista.getPitch();
+			}
 			t.pts.add(pos);
 			tracks.put(id, t);
 		}
@@ -322,8 +371,8 @@ public final class Ballistics implements ClientModInitializer {
 		float launchYaw = (float) (Math.toDegrees(Math.atan2(v0.z, v0.x)) - 90.0);
 		float launchPitch = (float) -Math.toDegrees(Math.atan2(v0.y, Math.hypot(v0.x, v0.z)));
 		double dyaw = MathHelper.wrapDegrees(launchYaw - t.yaw), dpitch = launchPitch - t.pitch;
-		if (Math.abs(dyaw) > 30 || Math.abs(dpitch) > 30) {
-			return; // not where you were aiming: somebody else's shot
+		if (t.mPos == null && (Math.abs(dyaw) > 30 || Math.abs(dpitch) > 30)) {
+			return; // not where you were aiming and not from your ballista: somebody else's shot
 		}
 		double num = 0, den = 0;
 		for (int i = 0; i + 1 < v.size(); i++) {
@@ -342,13 +391,12 @@ public final class Ballistics implements ClientModInitializer {
 		for (int k = 0; k < 4 && start.distanceTo(t.eye) > 4; k++) {
 			start = start.subtract(v0);
 		}
-		Vec3d rel = start.subtract(t.eye);
-		double yr = Math.toRadians(t.yaw);
-		double fx = -Math.sin(yr), fz = Math.cos(yr);
-		double fwd = rel.x * fx + rel.z * fz, right = -(rel.x * fz - rel.z * fx), up = rel.y;
-		if (right != right) {
-			right = 0;
+		if (t.mPos != null) {
+			for (int k = 0; k < 4 && start.distanceTo(t.mPos) > 4; k++) {
+				start = start.subtract(v0);
+			}
 		}
+		double[] lo = local(start, t.eye, t.yaw);
 
 		Model m = config.models.computeIfAbsent(t.type, k -> new Model());
 		double wNew = 1.0 / Math.min(m.shots + 1, 8); // running average, the last few shots count most
@@ -358,12 +406,32 @@ public final class Ballistics implements ClientModInitializer {
 		m.speed += (v0.length() - m.speed) * wNew;
 		m.gravity += (g - m.gravity) * wNew;
 		m.drag += (drag - m.drag) * wNew;
-		m.yawOffset += (dyaw - m.yawOffset) * wNew;
+		if (m.shots > 0) {
+			double dev = Math.abs(MathHelper.wrapDegrees(dyaw - m.yawOffset)) + Math.abs(dpitch - m.pitchOffset);
+			m.lookDev = m.lookDev >= 999 ? dev : m.lookDev + (dev - m.lookDev) * 0.4;
+		}
+		m.yawOffset += MathHelper.wrapDegrees(dyaw - m.yawOffset) * wNew;
 		m.pitchOffset += (dpitch - m.pitchOffset) * wNew;
-		m.fwd += (fwd - m.fwd) * wNew;
-		m.right += (right - m.right) * wNew;
-		m.up += (up - m.up) * wNew;
+		m.fwd += (lo[0] - m.fwd) * wNew;
+		m.right += (lo[1] - m.right) * wNew;
+		m.up += (lo[2] - m.up) * wNew;
 		m.shots++;
+		if (t.mPos != null) {
+			// the same shot, measured from the ballista instead of from your eyes
+			double myaw = MathHelper.wrapDegrees(launchYaw - t.mYaw), mpitch = launchPitch - t.mPitch;
+			double mw = m.mShots == 0 ? 1 : 1.0 / Math.min(m.mShots + 1, 8);
+			if (m.mShots > 0) {
+				double dev = Math.abs(MathHelper.wrapDegrees(myaw - m.mYaw)) + Math.abs(mpitch - m.mPitch);
+				m.machDev = m.machDev >= 999 ? dev : m.machDev + (dev - m.machDev) * 0.4;
+			}
+			double[] ml = local(start, t.mPos, t.mYaw);
+			m.mYaw += MathHelper.wrapDegrees(myaw - m.mYaw) * mw;
+			m.mPitch += (mpitch - m.mPitch) * mw;
+			m.mFwd += (ml[0] - m.mFwd) * mw;
+			m.mRight += (ml[1] - m.mRight) * mw;
+			m.mUp += (ml[2] - m.mUp) * mw;
+			m.mShots++;
+		}
 		boolean first = !t.type.equals(config.last) && m.shots == 1;
 		config.last = t.type;
 		save();
@@ -372,6 +440,15 @@ public final class Ballistics implements ClientModInitializer {
 			p.sendMessage(Text.literal(String.format(Locale.ROOT, "Ballista: %s shot %d (%s): %.2f blocks/tick, drop %.3f, drag %.3f",
 					first ? "learned from" : "refined with", m.shots, shortName(t.type), m.speed, m.gravity, m.drag)).formatted(Formatting.AQUA), false);
 		}
+	}
+
+	/** A point as forward / right / up from a reference position facing {@code yaw}. */
+	private static double[] local(Vec3d pt, Vec3d ref, float yaw) {
+		Vec3d rel = pt.subtract(ref);
+		double yr = Math.toRadians(yaw);
+		double fx = -Math.sin(yr), fz = Math.cos(yr);
+		double right = -(rel.x * fz - rel.z * fx);
+		return new double[]{rel.x * fx + rel.z * fz, right != right ? 0 : right, rel.y};
 	}
 
 	private static String shortName(String type) {
@@ -386,15 +463,51 @@ public final class Ballistics implements ClientModInitializer {
 		return m != null ? m : new Model();
 	}
 
-	private static Vec3d origin(Model m, Vec3d eye, float yaw) {
+	/**
+	 * Where shots are aimed from. Either your eyes and where you look, or the ballista itself and the way it faces:
+	 * after two shots from a ballista, whichever of the two the bolts follow more steadily wins.
+	 */
+	private static final class Aim {
+		Vec3d ref;
+		float yaw, pitch;
+		boolean machine;
+		double yawOff, pitchOff, fwd, right, up;
+	}
+
+	private static Aim aim(Model m, ClientPlayerEntity p, Vec3d eye) {
+		Aim a = new Aim();
+		a.machine = machineValid(p) && m.mShots >= 2 && m.machDev < m.lookDev;
+		if (a.machine) {
+			a.ref = machinePos();
+			a.yaw = ballista.getYaw();
+			a.pitch = ballista.getPitch();
+			a.yawOff = m.mYaw;
+			a.pitchOff = m.mPitch;
+			a.fwd = m.mFwd;
+			a.right = m.mRight;
+			a.up = m.mUp;
+		} else {
+			a.ref = eye;
+			a.yaw = p.getYaw();
+			a.pitch = p.getPitch();
+			a.yawOff = m.yawOffset;
+			a.pitchOff = m.pitchOffset;
+			a.fwd = m.fwd;
+			a.right = m.right;
+			a.up = m.up;
+		}
+		return a;
+	}
+
+	private static Vec3d origin(Aim a, float yaw) {
 		double yr = Math.toRadians(yaw);
 		double fx = -Math.sin(yr), fz = Math.cos(yr);
 		// right of the facing direction is (-fz, fx)
-		return eye.add(fx * m.fwd - fz * m.right, m.up, fz * m.fwd + fx * m.right);
+		return a.ref.add(fx * a.fwd - fz * a.right, a.up, fz * a.fwd + fx * a.right);
 	}
 
-	private static Vec3d launch(Model m, float yaw, float pitch) {
-		double y = Math.toRadians(yaw + m.yawOffset), pt = Math.toRadians(pitch + m.pitchOffset);
+	private static Vec3d launch(Model m, Aim a) {
+		double y = Math.toRadians(a.yaw + a.yawOff), pt = Math.toRadians(a.pitch + a.pitchOff);
 		return new Vec3d(-Math.sin(y) * Math.cos(pt), -Math.sin(pt), Math.cos(y) * Math.cos(pt)).multiply(m.speed);
 	}
 
@@ -437,8 +550,8 @@ public final class Ballistics implements ClientModInitializer {
 		Vec3d cam = ctx.worldState().cameraRenderState.pos;
 		Model m = model();
 		Vec3d eye = client.options.getPerspective().isFirstPerson() ? cam : p.getEyePos();
-		float yaw = p.getYaw(), pitch = p.getPitch();
-		simulate(client.world, p, m, origin(m, eye, yaw), launch(m, yaw, pitch));
+		Aim a = aim(m, p, eye);
+		simulate(client.world, p, m, origin(a, a.yaw), launch(m, a));
 		if (arc.size() < 2) {
 			return;
 		}
@@ -450,15 +563,15 @@ public final class Ballistics implements ClientModInitializer {
 		ms.push();
 		MatrixStack.Entry e = ms.peek();
 		for (int i = 1; i < arc.size(); i++) {
-			Vec3d a = arc.get(i - 1), b = arc.get(i);
+			Vec3d s0 = arc.get(i - 1), b = arc.get(i);
 			// don't start the line right in your face
 			if (b.distanceTo(eye) < 2.0) {
 				continue;
 			}
-			if (a.distanceTo(eye) < 2.0) {
-				a = a.add(b.subtract(a).multiply(0.5));
+			if (s0.distanceTo(eye) < 2.0) {
+				s0 = s0.add(b.subtract(s0).multiply(0.5));
 			}
-			line(vc, e, cam, a, b, color);
+			line(vc, e, cam, s0, b, color);
 		}
 		if (impact != null) {
 			// a small square on the landing spot
@@ -492,9 +605,8 @@ public final class Ballistics implements ClientModInitializer {
 		ClientWorld w = client.world;
 		Model m = model();
 		Vec3d eye = p.getEyePos();
-		float yaw = p.getYaw(), pitch = p.getPitch();
-		Vec3d start = origin(m, eye, yaw);
-		simulate(w, p, m, start, launch(m, yaw, pitch));
+		Aim a = aim(m, p, eye);
+		simulate(w, p, m, origin(a, a.yaw), launch(m, a));
 
 		// numbers on the action bar
 		if (tickCount % 5 == 0) {
@@ -509,18 +621,19 @@ public final class Ballistics implements ClientModInitializer {
 				sb.append("no landing spot in range");
 			}
 			if (config.targetX != null) {
-				sb.append(" | ").append(aimHint(m, eye, yaw, pitch));
+				sb.append(" | ").append(aimHint(m, a));
 			}
 			p.sendMessage(Text.literal(sb.toString()).formatted(Formatting.GOLD), true);
 		}
 	}
 
 	/** Where to aim to hit the target: yaw and pitch, and how far off you are now. */
-	private static String aimHint(Model m, Vec3d eye, float yaw, float pitch) {
+	private static String aimHint(Model m, Aim a) {
+		float yaw = a.yaw, pitch = a.pitch;
 		Vec3d t = new Vec3d(config.targetX, config.targetY, config.targetZ);
 		// yaw: straight at it (minus the bolt's sideways offset)
-		Vec3d o = origin(m, eye, yaw);
-		float wantYaw = (float) (Math.toDegrees(Math.atan2(t.z - o.z, t.x - o.x)) - 90.0 - m.yawOffset);
+		Vec3d o = origin(a, yaw);
+		float wantYaw = (float) (Math.toDegrees(Math.atan2(t.z - o.z, t.x - o.x)) - 90.0 - a.yawOff);
 		double dist = Math.hypot(t.x - o.x, t.z - o.z);
 		// pitch: the flattest arc that reaches it
 		Float wantPitch = null;
@@ -538,7 +651,7 @@ public final class Ballistics implements ClientModInitializer {
 						lo = mid;
 					}
 				}
-				wantPitch = (float) (-hi - m.pitchOffset);
+				wantPitch = (float) (-hi - a.pitchOff);
 				break;
 			}
 			prevR = r;
