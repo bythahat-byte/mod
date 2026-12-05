@@ -1,0 +1,19 @@
+{
+	"schemaVersion": 1,
+	"id": "namecraft",
+	"version": "${version}",
+	"name": "Name Craft",
+	"description": "A recipe panel beside the crafting table that lays out server custom items by their names. Save a recipe once from the grid, then craft it with one click.",
+	"authors": ["bythahat"],
+	"license": "MIT",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["dev.namecraft.NameCraft"]
+	},
+	"depends": {
+		"fabricloader": ">=0.17.0",
+		"minecraft": "~1.21.11",
+		"java": ">=21",
+		"fabric-api": "*"
+	}
+}
