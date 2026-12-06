@@ -1,0 +1,1534 @@
+package dev.blacksmith;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.event.player.UseBlockCallback;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.screen.ingame.HandledScreen;
+import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.util.InputUtil;
+import net.minecraft.component.DataComponentTypes;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.entity.player.PlayerInventory;
+import net.minecraft.item.ItemStack;
+import net.minecraft.registry.Registries;
+import net.minecraft.screen.ScreenHandler;
+import net.minecraft.screen.slot.SlotActionType;
+import net.minecraft.text.Text;
+import net.minecraft.util.ActionResult;
+import net.minecraft.util.Formatting;
+import net.minecraft.util.Hand;
+import net.minecraft.util.Identifier;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.EntityHitResult;
+import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
+import org.lwjgl.glfw.GLFW;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Random;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.argument;
+import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.literal;
+
+/**
+ * Blacksmith bot for the server's blacksmith plugin.
+ *
+ * The loop: craft raw iron / coal blocks into items, keep every crucible furnace topped up with raw iron and coal,
+ * take filled crucible tongs out of a furnace when it's ready, pour them into empty molds one by one (3 uses each),
+ * move on to the next furnace, and once the molds are full pick the cast metal up with tongs (one metal per pair
+ * of tongs). Tongs that reach x64 go in the chest, and a fresh empty pair comes out.
+ *
+ * The furnace screen is a plugin menu, so the slot numbers aren't known in advance. Instead "/smith learn" watches
+ * you do one round by hand and remembers: which furnaces you open, which slot you put raw iron and coal in, which
+ * slot gives you filled crucible tongs, which molds you right-click, and the chest you put full tongs in.
+ */
+public final class Blacksmith implements ClientModInitializer {
+	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+	private static final Random RNG = new Random();
+
+	// ===================================================================== config
+
+	public static final class Mold {
+		double x, y, z;
+		/** An entity (the plugin's mold model) rather than a block. */
+		boolean entity;
+		String type;
+		transient int state; // 0 = empty / unknown, 1 = filled
+		transient long filledAt;
+		transient String metal;
+		transient int fails;
+
+		Vec3d pos() {
+			return new Vec3d(x, y, z);
+		}
+	}
+
+	public static final class Furnace {
+		int x, y, z;
+		transient long readyAt;
+		transient int fails;
+
+		BlockPos pos() {
+			return new BlockPos(x, y, z);
+		}
+	}
+
+	public static final class Config {
+		List<Furnace> furnaces = new ArrayList<>();
+		int[] chest;
+		List<Mold> molds = new ArrayList<>();
+		String furnaceTitle;
+		int oreSlot = -1, fuelSlot = -1;
+		/** Furnace slots that give filled crucible tongs (one per metal: cast iron, slag, steel). */
+		List<Integer> metalSlots = new ArrayList<>();
+		/** You have to hold empty crucible tongs on the cursor when clicking the metal slot. */
+		boolean metalNeedsEmptyCrucible;
+		/** Item model of the crucible tongs, to tell them from normal tongs when both say "Tongs (Steel x2)". */
+		String crucibleModel;
+		String oreItem = "minecraft:raw_iron", fuelItem = "minecraft:coal";
+		String oreBlock = "minecraft:raw_iron_block", fuelBlock = "minecraft:coal_block";
+		int waitSeconds = 25;
+		int coolSeconds = 8;
+		int target = 64;
+		/** Top a furnace's raw iron / coal back up when it has fewer than this. */
+		int topUpBelow = 40;
+		double reach = 3.2;
+	}
+
+	private static Config config = new Config();
+	private static Path configFile;
+	private static KeyBinding toggleKey;
+
+	// ===================================================================== items
+
+	static String name(ItemStack s) {
+		return s == null || s.isEmpty() ? "" : s.getName().getString().trim();
+	}
+
+	static String id(ItemStack s) {
+		return Registries.ITEM.getId(s.getItem()).toString();
+	}
+
+	static String model(ItemStack s) {
+		Identifier m = s.get(DataComponentTypes.ITEM_MODEL);
+		return m != null ? m.toString() : id(s);
+	}
+
+	private static final Pattern FILL = Pattern.compile("\\(([^()]*?)\\s*x\\s*(\\d+)\\)\\s*$");
+
+	/** The number in "Tongs (Cast Iron x12)", 0 if there's none (empty tongs). */
+	static int count(ItemStack s) {
+		Matcher m = FILL.matcher(name(s));
+		return m.find() ? Integer.parseInt(m.group(2)) : 0;
+	}
+
+	/** "cast iron", "steel", "slag"... from the name, or null if empty. */
+	static String metal(ItemStack s) {
+		Matcher m = FILL.matcher(name(s));
+		return m.find() ? m.group(1).trim().toLowerCase(Locale.ROOT) : null;
+	}
+
+	/** Slag sets into cast iron in the mold. */
+	static String moldMetal(String metal) {
+		return metal != null && metal.contains("slag") ? "cast iron" : metal;
+	}
+
+	static boolean tongsLike(ItemStack s) {
+		return !s.isEmpty() && name(s).toLowerCase(Locale.ROOT).contains("tongs");
+	}
+
+	static boolean isCrucible(ItemStack s) {
+		if (!tongsLike(s)) {
+			return false;
+		}
+		if (config.crucibleModel != null) {
+			return model(s).equals(config.crucibleModel);
+		}
+		return name(s).toLowerCase(Locale.ROOT).contains("crucible");
+	}
+
+	static boolean isTongs(ItemStack s) {
+		return tongsLike(s) && !isCrucible(s);
+	}
+
+	static boolean isFilledCrucible(ItemStack s) {
+		return isCrucible(s) && count(s) > 0;
+	}
+
+	static boolean isItem(ItemStack s, String idOrName) {
+		if (s.isEmpty() || idOrName == null) {
+			return false;
+		}
+		return id(s).equals(idOrName) || name(s).equalsIgnoreCase(idOrName);
+	}
+
+	// ===================================================================== learning
+
+	private static boolean learning;
+	private static BlockPos lastBlock;
+	private static String lastTitle;
+
+	private static final class Click {
+		int slot, button, containerSize;
+		SlotActionType type;
+		ItemStack cursorBefore, slotBefore;
+		String title;
+		int dueTick;
+		int filledBefore;
+	}
+
+	private static final List<Click> pendingClicks = new ArrayList<>();
+	private static boolean botClicking;
+
+	private static final class Use {
+		ItemStack held;
+		int heldSlot;
+		Vec3d pos;
+		boolean entity;
+		String type;
+		int dueTick;
+	}
+
+	private static final List<Use> pendingUses = new ArrayList<>();
+	private static int tickCount;
+
+	/** Called by the mixin for every inventory click. */
+	public static void onClickSlot(int syncId, int slot, int button, SlotActionType type) {
+		if (!learning || botClicking) {
+			return;
+		}
+		MinecraftClient c = MinecraftClient.getInstance();
+		if (c.player == null || !(c.currentScreen instanceof HandledScreen<?> hs)) {
+			return;
+		}
+		ScreenHandler h = hs.getScreenHandler();
+		if (h.syncId != syncId || h.slots.size() <= 36) {
+			return;
+		}
+		Click k = new Click();
+		k.slot = slot;
+		k.button = button;
+		k.type = type;
+		k.containerSize = h.slots.size() - 36;
+		k.cursorBefore = h.getCursorStack().copy();
+		k.slotBefore = slot >= 0 && slot < h.slots.size() ? h.getSlot(slot).getStack().copy() : ItemStack.EMPTY;
+		k.title = hs.getTitle().getString();
+		k.dueTick = tickCount + 4;
+		k.filledBefore = countFilledInPlayerSection(h, k.containerSize);
+		pendingClicks.add(k);
+	}
+
+	static int countFilledInPlayerSection(ScreenHandler h, int containerSize) {
+		int n = 0;
+		for (int s = containerSize; s < h.slots.size(); s++) {
+			ItemStack st = h.getSlot(s).getStack();
+			if (tongsLike(st) && count(st) > 0 && count(st) <= 3) {
+				n++;
+			}
+		}
+		return n;
+	}
+
+	private static void learnTick(MinecraftClient c) {
+		for (int i = pendingClicks.size() - 1; i >= 0; i--) {
+			Click k = pendingClicks.get(i);
+			if (tickCount < k.dueTick) {
+				continue;
+			}
+			pendingClicks.remove(i);
+			judgeClick(c, k);
+		}
+		for (int i = pendingUses.size() - 1; i >= 0; i--) {
+			Use u = pendingUses.get(i);
+			if (tickCount < u.dueTick) {
+				continue;
+			}
+			pendingUses.remove(i);
+			judgeUse(c, u);
+		}
+	}
+
+	private static void judgeClick(MinecraftClient c, Click k) {
+		if (!(c.currentScreen instanceof HandledScreen<?> hs)) {
+			return;
+		}
+		ScreenHandler h = hs.getScreenHandler();
+		boolean inContainer = k.slot >= 0 && k.slot < k.containerSize;
+		String before = name(k.cursorBefore).toLowerCase(Locale.ROOT);
+		if (inContainer && !k.cursorBefore.isEmpty() && isItem(k.cursorBefore, config.oreItem)) {
+			config.oreSlot = k.slot;
+			furnaceSeen(k.title);
+			note("raw iron goes in slot " + k.slot);
+			return;
+		}
+		if (inContainer && !k.cursorBefore.isEmpty() && isItem(k.cursorBefore, config.fuelItem)) {
+			config.fuelSlot = k.slot;
+			furnaceSeen(k.title);
+			note("coal goes in slot " + k.slot);
+			return;
+		}
+		ItemStack cur = h.getCursorStack();
+		boolean gotOnCursor = tongsLike(cur) && count(cur) > 0 && !(tongsLike(k.cursorBefore) && count(k.cursorBefore) > 0);
+		boolean gotInInventory = countFilledInPlayerSection(h, k.containerSize) > k.filledBefore;
+		if (inContainer && (gotOnCursor || gotInInventory)) {
+			if (!config.metalSlots.contains(k.slot)) {
+				config.metalSlots.add(k.slot);
+			}
+			config.metalNeedsEmptyCrucible = tongsLike(k.cursorBefore);
+			ItemStack got = gotOnCursor ? cur : null;
+			if (got == null) {
+				for (int s = k.containerSize; s < h.slots.size(); s++) {
+					ItemStack st = h.getSlot(s).getStack();
+					if (tongsLike(st) && count(st) > 0 && count(st) <= 3) {
+						got = st;
+					}
+				}
+			}
+			if (got != null) {
+				config.crucibleModel = model(got);
+			}
+			furnaceSeen(k.title);
+			note("filled crucible tongs come from slot " + k.slot + (config.metalNeedsEmptyCrucible ? " (clicked with empty crucible tongs)" : ""));
+			return;
+		}
+		// full tongs going into a chest
+		boolean fullTongsIn = (inContainer && tongsLike(k.cursorBefore) && count(k.cursorBefore) >= Math.min(32, config.target))
+				|| (!inContainer && k.type == SlotActionType.QUICK_MOVE && tongsLike(k.slotBefore) && count(k.slotBefore) >= Math.min(32, config.target));
+		if (fullTongsIn && lastBlock != null && !isFurnace(lastBlock)) {
+			config.chest = new int[]{lastBlock.getX(), lastBlock.getY(), lastBlock.getZ()};
+			note("the chest for full tongs is at " + lastBlock.toShortString());
+		}
+	}
+
+	private static boolean isFurnace(BlockPos p) {
+		for (Furnace f : config.furnaces) {
+			if (f.pos().equals(p)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static void furnaceSeen(String title) {
+		config.furnaceTitle = title;
+		if (lastBlock != null && !isFurnace(lastBlock)) {
+			Furnace f = new Furnace();
+			f.x = lastBlock.getX();
+			f.y = lastBlock.getY();
+			f.z = lastBlock.getZ();
+			config.furnaces.add(f);
+			note("crucible furnace " + config.furnaces.size() + " at " + lastBlock.toShortString());
+		}
+		save();
+	}
+
+	private static void judgeUse(MinecraftClient c, Use u) {
+		ItemStack now = c.player.getInventory().getStack(u.heldSlot);
+		boolean changed = !name(now).equals(name(u.held)) || now.isEmpty();
+		if (!changed) {
+			return;
+		}
+		for (Mold m : config.molds) {
+			if (m.pos().squaredDistanceTo(u.pos) < 0.25) {
+				return; // already known
+			}
+		}
+		Mold m = new Mold();
+		m.x = u.pos.x;
+		m.y = u.pos.y;
+		m.z = u.pos.z;
+		m.entity = u.entity;
+		m.type = u.type;
+		config.molds.add(m);
+		if (isFilledCrucible(u.held) && config.crucibleModel == null) {
+			config.crucibleModel = model(u.held);
+		}
+		note("mold " + config.molds.size());
+		save();
+	}
+
+	private static void note(String s) {
+		MinecraftClient c = MinecraftClient.getInstance();
+		if (c.player != null) {
+			c.player.sendMessage(Text.literal("[Blacksmith] learned: " + s).formatted(Formatting.AQUA), false);
+		}
+	}
+
+	// ===================================================================== bot state
+
+	private enum Task { NONE, SERVICE, POUR, COLLECT, DEPOSIT, CRAFT }
+
+	private static boolean running;
+	private static Task task = Task.NONE;
+	private static int stage;
+	private static int wait;
+	private static int timer;
+	private static Furnace curFurnace;
+	private static boolean wantMetal;
+	private static int metalIdx;
+	private static Mold curMold;
+	private static int heldSlot;
+	private static String heldName;
+	private static int heldCount;
+	private static String status = "";
+	private static Vec3d lastPos;
+	private static int stuckTicks;
+	private static String craftWhat;
+	private static int craftLeft;
+
+	static void say(String s, Formatting f) {
+		MinecraftClient c = MinecraftClient.getInstance();
+		if (c.player != null) {
+			c.player.sendMessage(Text.literal("[Blacksmith] " + s).formatted(f), false);
+		}
+	}
+
+	static void fail(String s) {
+		say(s, Formatting.RED);
+		stop();
+	}
+
+	static void stop() {
+		running = false;
+		task = Task.NONE;
+		MinecraftClient c = MinecraftClient.getInstance();
+		release(c);
+		if (c.player != null && c.currentScreen instanceof HandledScreen<?>) {
+			c.player.closeHandledScreen();
+		}
+	}
+
+	static void release(MinecraftClient c) {
+		c.options.forwardKey.setPressed(false);
+		c.options.jumpKey.setPressed(false);
+	}
+
+	private static int human(int min, int max) {
+		return min + RNG.nextInt(Math.max(1, max - min + 1));
+	}
+
+	// ===================================================================== inventory helpers (no screen open)
+
+	/** Player inventory index (0-8 hotbar, 9-35 main) of the first stack matching, or -1. */
+	interface Match {
+		boolean test(ItemStack s);
+	}
+
+	static int findInv(PlayerInventory inv, Match m) {
+		int sel = inv.getSelectedSlot();
+		if (m.test(inv.getStack(sel))) {
+			return sel;
+		}
+		for (int i = 0; i < 36; i++) {
+			if (m.test(inv.getStack(i))) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	static int countInv(PlayerInventory inv, Match m) {
+		int n = 0;
+		for (int i = 0; i < 36; i++) {
+			ItemStack s = inv.getStack(i);
+			if (m.test(s)) {
+				n += s.getCount();
+			}
+		}
+		return n;
+	}
+
+	/** Puts inventory index i in your hand. Returns the hotbar slot now holding it. */
+	static int hold(MinecraftClient c, int i) {
+		PlayerInventory inv = c.player.getInventory();
+		if (i < 9) {
+			inv.setSelectedSlot(i);
+			return i;
+		}
+		int hb = inv.getSelectedSlot();
+		botClicking = true;
+		c.interactionManager.clickSlot(c.player.playerScreenHandler.syncId, i, hb, SlotActionType.SWAP, c.player);
+		botClicking = false;
+		return hb;
+	}
+
+	static void click(MinecraftClient c, ScreenHandler h, int slot, int button, SlotActionType type) {
+		botClicking = true;
+		c.interactionManager.clickSlot(h.syncId, slot, button, type, c.player);
+		botClicking = false;
+	}
+
+	// ===================================================================== moving and looking
+
+	static boolean turn(ClientPlayerEntity p, Vec3d target, float maxStep) {
+		Vec3d eye = p.getEyePos();
+		double dx = target.x - eye.x, dy = target.y - eye.y, dz = target.z - eye.z;
+		float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+		float pitch = (float) -Math.toDegrees(Math.atan2(dy, Math.hypot(dx, dz)));
+		float dyaw = MathHelper.wrapDegrees(yaw - p.getYaw()), dpitch = pitch - p.getPitch();
+		float step = maxStep * (0.7f + RNG.nextFloat() * 0.6f);
+		p.setYaw(p.getYaw() + MathHelper.clamp(dyaw, -step, step));
+		p.setPitch(MathHelper.clamp(p.getPitch() + MathHelper.clamp(dpitch, -step, step), -90, 90));
+		return Math.abs(dyaw) < 3 && Math.abs(dpitch) < 3;
+	}
+
+	/** Walks towards a point until within reach. True once there. */
+	static boolean walkTo(MinecraftClient c, Vec3d g, double reach) {
+		ClientPlayerEntity p = c.player;
+		double dx = g.x - p.getX(), dz = g.z - p.getZ();
+		double d = Math.hypot(dx, dz);
+		double dyEye = g.y - p.getEyeY();
+		if (d <= reach && Math.abs(dyEye) < reach + 1) {
+			release(c);
+			stuckTicks = 0;
+			return true;
+		}
+		float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+		float dyaw = MathHelper.wrapDegrees(yaw - p.getYaw());
+		p.setYaw(p.getYaw() + MathHelper.clamp(dyaw, -20f, 20f));
+		p.setPitch(p.getPitch() + MathHelper.clamp(15f - p.getPitch(), -8f, 8f));
+		c.options.forwardKey.setPressed(Math.abs(dyaw) < 50);
+		Vec3d now = new Vec3d(p.getX(), p.getY(), p.getZ());
+		if (lastPos != null && now.squaredDistanceTo(lastPos) < 0.0004 && c.options.forwardKey.isPressed()) {
+			if (++stuckTicks > 10 && p.isOnGround()) {
+				p.jump();
+				stuckTicks = 0;
+			}
+		} else {
+			stuckTicks = 0;
+		}
+		lastPos = now;
+		return false;
+	}
+
+	static Entity moldEntity(MinecraftClient c, Mold m) {
+		Box box = new Box(m.x - 0.75, m.y - 0.75, m.z - 0.75, m.x + 0.75, m.y + 0.75, m.z + 0.75);
+		Entity best = null;
+		double bd = 1e9;
+		for (Entity e : c.world.getOtherEntities(c.player, box)) {
+			if (m.type != null && !Registries.ENTITY_TYPE.getId(e.getType()).toString().equals(m.type)) {
+				continue;
+			}
+			double d = e.getBoundingBox().getCenter().squaredDistanceTo(m.pos());
+			if (d < bd) {
+				bd = d;
+				best = e;
+			}
+		}
+		return best;
+	}
+
+	static Vec3d moldAim(MinecraftClient c, Mold m) {
+		if (m.entity) {
+			Entity e = moldEntity(c, m);
+			if (e != null) {
+				return e.getBoundingBox().getCenter();
+			}
+		}
+		return m.entity ? m.pos() : Vec3d.ofCenter(BlockPos.ofFloored(m.pos())).add(0, 0.4, 0);
+	}
+
+	/** Right-clicks a mold with what's in your hand. */
+	static boolean useMold(MinecraftClient c, Mold m) {
+		ClientPlayerEntity p = c.player;
+		if (m.entity) {
+			Entity e = moldEntity(c, m);
+			if (e == null) {
+				return false;
+			}
+			EntityHitResult hit = new EntityHitResult(e, e.getBoundingBox().getCenter());
+			ActionResult r = c.interactionManager.interactEntityAtLocation(p, e, hit, Hand.MAIN_HAND);
+			if (!r.isAccepted()) {
+				r = c.interactionManager.interactEntity(p, e, Hand.MAIN_HAND);
+			}
+			p.swingHand(Hand.MAIN_HAND);
+			return true;
+		}
+		BlockPos bp = BlockPos.ofFloored(m.pos());
+		c.interactionManager.interactBlock(p, Hand.MAIN_HAND, new BlockHitResult(Vec3d.ofCenter(bp).add(0, 0.5, 0), Direction.UP, bp, false));
+		p.swingHand(Hand.MAIN_HAND);
+		return true;
+	}
+
+	static void openBlock(MinecraftClient c, BlockPos bp) {
+		ClientPlayerEntity p = c.player;
+		Vec3d eye = p.getEyePos();
+		Vec3d center = Vec3d.ofCenter(bp);
+		Vec3d d = eye.subtract(center);
+		Direction side = Direction.getFacing(d);
+		Vec3d hitPos = center.add(side.getOffsetX() * 0.5, side.getOffsetY() * 0.5, side.getOffsetZ() * 0.5);
+		c.interactionManager.interactBlock(p, Hand.MAIN_HAND, new BlockHitResult(hitPos, side, bp, false));
+		p.swingHand(Hand.MAIN_HAND);
+	}
+
+	// ===================================================================== planning
+
+	static long now() {
+		return System.currentTimeMillis();
+	}
+
+	static Mold nextEmptyMold(MinecraftClient c) {
+		Mold best = null;
+		double bd = 1e18;
+		Vec3d me = c.player.getEyePos();
+		for (Mold m : config.molds) {
+			if (m.state == 0) {
+				double d = m.pos().squaredDistanceTo(me);
+				if (d < bd) {
+					bd = d;
+					best = m;
+				}
+			}
+		}
+		return best;
+	}
+
+	static Mold nextCoolMold(MinecraftClient c, String metal) {
+		Mold best = null;
+		double bd = 1e18;
+		Vec3d me = c.player.getEyePos();
+		long t = now();
+		for (Mold m : config.molds) {
+			if (m.state == 1 && t >= m.filledAt + config.coolSeconds * 1000L
+					&& (metal == null || m.metal == null || m.metal.equals(metal))) {
+				double d = m.pos().squaredDistanceTo(me);
+				if (d < bd) {
+					bd = d;
+					best = m;
+				}
+			}
+		}
+		return best;
+	}
+
+	static Furnace nextReadyFurnace(MinecraftClient c) {
+		Furnace best = null;
+		double bd = 1e18;
+		Vec3d me = c.player.getEyePos();
+		long t = now();
+		for (Furnace f : config.furnaces) {
+			if (t >= f.readyAt) {
+				double d = Vec3d.ofCenter(f.pos()).squaredDistanceTo(me);
+				if (d < bd) {
+					bd = d;
+					best = f;
+				}
+			}
+		}
+		return best;
+	}
+
+	private static void plan(MinecraftClient c) {
+		PlayerInventory inv = c.player.getInventory();
+		// 1. full tongs go in the chest
+		if (findInv(inv, s -> isTongs(s) && count(s) >= config.target) >= 0) {
+			if (config.chest == null) {
+				fail("Tongs are full but no chest is set. Put one pair of full tongs in the chest during /smith learn, or look at it and /smith set chest.");
+				return;
+			}
+			start(Task.DEPOSIT, "Putting full tongs in the chest");
+			return;
+		}
+		// 2. pour filled crucible tongs
+		boolean haveFilled = findInv(inv, Blacksmith::isFilledCrucible) >= 0;
+		Mold empty = nextEmptyMold(c);
+		if (haveFilled && empty != null) {
+			curMold = empty;
+			start(Task.POUR, "Pouring into a mold");
+			return;
+		}
+		// 3. get metal from a ready furnace while there are empty molds
+		Furnace f = nextReadyFurnace(c);
+		if (!haveFilled && empty != null && f != null) {
+			if (needCraft(inv)) {
+				return;
+			}
+			curFurnace = f;
+			wantMetal = true;
+			start(Task.SERVICE, "Getting metal from a crucible furnace");
+			return;
+		}
+		// 4. pick cast metal up with tongs
+		Mold cool = nextCoolMold(c, null);
+		if (cool != null) {
+			curMold = cool;
+			start(Task.COLLECT, "Picking up cast metal");
+			return;
+		}
+		// 5. nothing to do yet: keep furnaces topped up while waiting
+		if (f != null && !haveFilled) {
+			if (needCraft(inv)) {
+				return;
+			}
+			curFurnace = f;
+			wantMetal = empty != null;
+			start(Task.SERVICE, "Topping up a crucible furnace");
+			return;
+		}
+		status = haveFilled ? "Waiting for molds to cool" : "Waiting for the furnaces";
+		release(c);
+		wait = 10;
+	}
+
+	/** Crafts blocks into raw iron / coal if you're low. True if it started crafting. */
+	private static boolean needCraft(PlayerInventory inv) {
+		int ore = countInv(inv, s -> isItem(s, config.oreItem));
+		int fuel = countInv(inv, s -> isItem(s, config.fuelItem));
+		if (ore < 16 && findInv(inv, s -> isItem(s, config.oreBlock)) >= 0) {
+			craftWhat = config.oreBlock;
+			craftLeft = 7;
+			start(Task.CRAFT, "Crafting raw iron blocks into raw iron");
+			return true;
+		}
+		if (fuel < 16 && findInv(inv, s -> isItem(s, config.fuelBlock)) >= 0) {
+			craftWhat = config.fuelBlock;
+			craftLeft = 7;
+			start(Task.CRAFT, "Crafting coal blocks into coal");
+			return true;
+		}
+		return false;
+	}
+
+	private static void start(Task t, String what) {
+		task = t;
+		stage = 0;
+		timer = 0;
+		metalIdx = 0;
+		status = what;
+	}
+
+	private static void done(int pause) {
+		task = Task.NONE;
+		wait = pause;
+	}
+
+	// ===================================================================== tasks
+
+	private static void tickBot(MinecraftClient c) {
+		if (c.player == null || c.world == null) {
+			stop();
+			return;
+		}
+		if (tickCount % 20 == 0 && !status.isEmpty()) {
+			c.player.sendMessage(Text.literal("Blacksmith: " + status).formatted(Formatting.GOLD), true);
+		}
+		if (wait > 0) {
+			wait--;
+			return;
+		}
+		timer++;
+		switch (task) {
+			case NONE -> plan(c);
+			case SERVICE -> tickService(c);
+			case POUR -> tickPour(c);
+			case COLLECT -> tickCollect(c);
+			case DEPOSIT -> tickDeposit(c);
+			case CRAFT -> tickCraft(c);
+		}
+	}
+
+	private static ScreenHandler openHandler(MinecraftClient c) {
+		if (c.currentScreen instanceof HandledScreen<?> hs && hs.getScreenHandler().slots.size() > 36) {
+			return hs.getScreenHandler();
+		}
+		return null;
+	}
+
+	private static void closeScreen(MinecraftClient c) {
+		if (c.currentScreen instanceof HandledScreen<?>) {
+			c.player.closeHandledScreen();
+		}
+	}
+
+	/** Puts the cursor stack into the player part of an open container. False if there's no room. */
+	private static boolean stow(MinecraftClient c, ScreenHandler h, boolean preferHotbar) {
+		ItemStack cur = h.getCursorStack();
+		if (cur.isEmpty()) {
+			return true;
+		}
+		int size = h.slots.size() - 36;
+		int target = -1;
+		if (preferHotbar) {
+			for (int s = size + 27; s < size + 36 && target < 0; s++) {
+				if (h.getSlot(s).getStack().isEmpty()) {
+					target = s;
+				}
+			}
+		}
+		for (int s = size; s < size + 36 && target < 0; s++) {
+			ItemStack st = h.getSlot(s).getStack();
+			if (ItemStack.areItemsAndComponentsEqual(st, cur) && st.getCount() < st.getMaxCount()) {
+				target = s;
+			}
+		}
+		for (int s = size; s < size + 36 && target < 0; s++) {
+			if (h.getSlot(s).getStack().isEmpty()) {
+				target = s;
+			}
+		}
+		if (target < 0) {
+			return false;
+		}
+		click(c, h, target, 0, SlotActionType.PICKUP);
+		return true;
+	}
+
+	/** Tops a furnace slot up from the player part. True if it clicked something. */
+	private static boolean topUp(MinecraftClient c, ScreenHandler h, int slot, String item) {
+		int size = h.slots.size() - 36;
+		if (slot < 0 || slot >= size) {
+			return false;
+		}
+		ItemStack in = h.getSlot(slot).getStack();
+		ItemStack cur = h.getCursorStack();
+		if (!cur.isEmpty()) {
+			if (isItem(cur, item) && (in.isEmpty() || (isItem(in, item) && in.getCount() < in.getMaxCount()))) {
+				click(c, h, slot, 0, SlotActionType.PICKUP);
+				return true;
+			}
+			return stow(c, h, false);
+		}
+		if (!in.isEmpty() && (!isItem(in, item) || in.getCount() >= config.topUpBelow)) {
+			return false;
+		}
+		for (int s = size; s < size + 36; s++) {
+			if (isItem(h.getSlot(s).getStack(), item)) {
+				click(c, h, s, 0, SlotActionType.PICKUP);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static void tickService(MinecraftClient c) {
+		Furnace f = curFurnace;
+		switch (stage) {
+			case 0 -> {
+				if (openHandler(c) != null) {
+					closeScreen(c);
+					wait = 3;
+					return;
+				}
+				Vec3d center = Vec3d.ofCenter(f.pos());
+				if (!walkTo(c, center, config.reach)) {
+					if (timer > 400) {
+						f.readyAt = now() + 30000;
+						say("Couldn't reach the furnace at " + f.pos().toShortString(), Formatting.YELLOW);
+						done(10);
+					}
+					return;
+				}
+				if (!turn(c.player, center, 18f)) {
+					return;
+				}
+				openBlock(c, f.pos());
+				stage = 1;
+				timer = 0;
+			}
+			case 1 -> {
+				if (openHandler(c) != null) {
+					stage = 2;
+					wait = human(4, 8);
+					return;
+				}
+				if (timer > 40) {
+					if (++f.fails >= 3) {
+						f.readyAt = now() + 60000;
+						f.fails = 0;
+					}
+					done(10);
+				}
+			}
+			case 2 -> {
+				ScreenHandler h = openHandler(c);
+				if (h == null) {
+					done(5);
+					return;
+				}
+				if (topUp(c, h, config.oreSlot, config.oreItem) || topUp(c, h, config.fuelSlot, config.fuelItem)) {
+					wait = human(3, 6);
+					return;
+				}
+				if (!h.getCursorStack().isEmpty()) {
+					stow(c, h, false);
+					wait = human(3, 6);
+					return;
+				}
+				if (!wantMetal || config.metalSlots.isEmpty()) {
+					closeScreen(c);
+					f.readyAt = now() + config.waitSeconds * 1000L;
+					done(human(4, 8));
+					return;
+				}
+				stage = 3;
+			}
+			case 3 -> {
+				ScreenHandler h = openHandler(c);
+				if (h == null) {
+					done(5);
+					return;
+				}
+				if (metalIdx >= config.metalSlots.size()) {
+					// nothing ready yet
+					if (!h.getCursorStack().isEmpty()) {
+						stow(c, h, false);
+						wait = 3;
+						return;
+					}
+					closeScreen(c);
+					f.readyAt = now() + 8000;
+					done(human(4, 8));
+					return;
+				}
+				int size = h.slots.size() - 36;
+				if (config.metalNeedsEmptyCrucible && h.getCursorStack().isEmpty()) {
+					int from = -1;
+					for (int s = size; s < size + 36; s++) {
+						ItemStack st = h.getSlot(s).getStack();
+						if (isCrucible(st) && count(st) == 0) {
+							from = s;
+							break;
+						}
+					}
+					if (from < 0) {
+						closeScreen(c);
+						fail("No empty crucible tongs to fill.");
+						return;
+					}
+					click(c, h, from, 0, SlotActionType.PICKUP);
+					wait = human(3, 6);
+					return;
+				}
+				heldCount = countFilledInPlayerSection(h, size);
+				click(c, h, config.metalSlots.get(metalIdx), 0, SlotActionType.PICKUP);
+				stage = 4;
+				wait = human(5, 8);
+			}
+			case 4 -> {
+				ScreenHandler h = openHandler(c);
+				if (h == null) {
+					done(5);
+					return;
+				}
+				int size = h.slots.size() - 36;
+				ItemStack cur = h.getCursorStack();
+				boolean got = (tongsLike(cur) && count(cur) > 0) || countFilledInPlayerSection(h, size) > heldCount;
+				if (got) {
+					if (tongsLike(cur) && count(cur) > 0 && config.crucibleModel == null) {
+						config.crucibleModel = model(cur);
+						save();
+					}
+					if (!cur.isEmpty() && !stow(c, h, true)) {
+						fail("No room in your inventory for the crucible tongs.");
+						return;
+					}
+					wait = human(3, 6);
+					stage = 5;
+					return;
+				}
+				metalIdx++;
+				stage = 3;
+			}
+			case 5 -> {
+				closeScreen(c);
+				f.readyAt = now() + 5000; // go round the other furnaces before coming back to this one
+				done(human(4, 8));
+			}
+		}
+	}
+
+	private static void tickPour(MinecraftClient c) {
+		Mold m = curMold;
+		PlayerInventory inv = c.player.getInventory();
+		switch (stage) {
+			case 0 -> {
+				closeScreen(c);
+				int i = findInv(inv, Blacksmith::isFilledCrucible);
+				if (i < 0) {
+					done(5);
+					return;
+				}
+				heldSlot = hold(c, i);
+				stage = 1;
+				wait = 2;
+			}
+			case 1 -> {
+				Vec3d aim = moldAim(c, m);
+				if (!walkTo(c, aim, config.reach)) {
+					if (timer > 400) {
+						m.state = 1;
+						m.filledAt = 0;
+						done(5);
+					}
+					return;
+				}
+				if (!turn(c.player, aim, 20f)) {
+					return;
+				}
+				ItemStack held = inv.getStack(heldSlot);
+				if (!isFilledCrucible(held)) {
+					stage = 0;
+					return;
+				}
+				heldName = name(held);
+				heldCount = count(held);
+				String metal = metal(held);
+				if (!useMold(c, m)) {
+					m.state = 1; // the mold isn't there: skip it
+					m.filledAt = now() + 600000;
+					done(5);
+					return;
+				}
+				m.metal = moldMetal(metal);
+				stage = 2;
+				wait = human(5, 8);
+			}
+			case 2 -> {
+				ItemStack held = inv.getStack(heldSlot);
+				boolean poured = held.isEmpty() || !name(held).equals(heldName) || count(held) < heldCount;
+				m.state = 1;
+				m.filledAt = poured ? now() : now() - config.coolSeconds * 1000L; // didn't take any: it was already full
+				if (!poured) {
+					m.metal = null;
+				}
+				done(human(2, 5));
+			}
+		}
+	}
+
+	private static void tickCollect(MinecraftClient c) {
+		Mold m = curMold;
+		PlayerInventory inv = c.player.getInventory();
+		switch (stage) {
+			case 0 -> {
+				closeScreen(c);
+				final String metal = m.metal;
+				int i = metal == null ? -1 : findInv(inv, s -> isTongs(s) && metal.equals(moldMetal(metal(s))) && count(s) < config.target);
+				if (i < 0) {
+					i = findInv(inv, s -> isTongs(s) && count(s) == 0);
+				}
+				if (i < 0 && metal == null) {
+					i = findInv(inv, s -> isTongs(s) && count(s) < config.target);
+				}
+				if (i < 0) {
+					if (config.chest != null) {
+						start(Task.DEPOSIT, "Getting empty tongs from the chest");
+						return;
+					}
+					fail("No tongs to pick up " + (metal == null ? "the metal" : metal) + " with.");
+					return;
+				}
+				heldSlot = hold(c, i);
+				stage = 1;
+				wait = 2;
+			}
+			case 1 -> {
+				Vec3d aim = moldAim(c, m);
+				if (!walkTo(c, aim, config.reach)) {
+					if (timer > 400) {
+						m.filledAt = now();
+						done(5);
+					}
+					return;
+				}
+				if (!turn(c.player, aim, 20f)) {
+					return;
+				}
+				ItemStack held = inv.getStack(heldSlot);
+				if (!isTongs(held)) {
+					stage = 0;
+					return;
+				}
+				heldName = name(held);
+				heldCount = count(held);
+				useMold(c, m);
+				stage = 2;
+				wait = human(5, 8);
+			}
+			case 2 -> {
+				ItemStack held = inv.getStack(heldSlot);
+				if (count(held) > heldCount || !name(held).equals(heldName)) {
+					m.state = 0;
+					m.metal = null;
+					m.fails = 0;
+				} else if (++m.fails >= 4) {
+					m.state = 0; // nothing to pick up: treat it as empty
+					m.fails = 0;
+				} else {
+					m.filledAt = now() - config.coolSeconds * 1000L + 4000; // still hot? try again in 4 s
+				}
+				done(human(2, 5));
+			}
+		}
+	}
+
+	private static void tickDeposit(MinecraftClient c) {
+		BlockPos chest = new BlockPos(config.chest[0], config.chest[1], config.chest[2]);
+		switch (stage) {
+			case 0 -> {
+				if (openHandler(c) != null) {
+					closeScreen(c);
+					wait = 3;
+					return;
+				}
+				Vec3d center = Vec3d.ofCenter(chest);
+				if (!walkTo(c, center, config.reach)) {
+					if (timer > 400) {
+						fail("Couldn't reach the chest at " + chest.toShortString());
+					}
+					return;
+				}
+				if (!turn(c.player, center, 18f)) {
+					return;
+				}
+				openBlock(c, chest);
+				stage = 1;
+				timer = 0;
+			}
+			case 1 -> {
+				if (openHandler(c) != null) {
+					stage = 2;
+					wait = human(4, 8);
+				} else if (timer > 40) {
+					fail("The chest didn't open.");
+				}
+			}
+			case 2 -> {
+				ScreenHandler h = openHandler(c);
+				if (h == null) {
+					done(5);
+					return;
+				}
+				int size = h.slots.size() - 36;
+				for (int s = size; s < size + 36; s++) {
+					ItemStack st = h.getSlot(s).getStack();
+					if (isTongs(st) && count(st) >= config.target) {
+						click(c, h, s, 0, SlotActionType.QUICK_MOVE);
+						wait = human(3, 6);
+						return;
+					}
+				}
+				stage = 3;
+			}
+			case 3 -> {
+				ScreenHandler h = openHandler(c);
+				if (h == null) {
+					done(5);
+					return;
+				}
+				int size = h.slots.size() - 36;
+				boolean haveEmpty = false;
+				for (int s = size; s < size + 36; s++) {
+					ItemStack st = h.getSlot(s).getStack();
+					if (isTongs(st) && count(st) == 0) {
+						haveEmpty = true;
+					}
+				}
+				if (!haveEmpty) {
+					for (int s = 0; s < size; s++) {
+						ItemStack st = h.getSlot(s).getStack();
+						if (isTongs(st) && count(st) == 0) {
+							click(c, h, s, 0, SlotActionType.QUICK_MOVE);
+							wait = human(3, 6);
+							stage = 4;
+							return;
+						}
+					}
+					say("No empty tongs left in the chest.", Formatting.YELLOW);
+				}
+				stage = 4;
+			}
+			case 4 -> {
+				closeScreen(c);
+				PlayerInventory inv = c.player.getInventory();
+				if (findInv(inv, s -> isTongs(s) && count(s) < config.target) < 0) {
+					fail("Out of empty tongs: put more in the chest.");
+					return;
+				}
+				done(human(4, 8));
+			}
+		}
+	}
+
+	/** Crafts blocks back into items in the 2x2 grid of your inventory (no screen needed). */
+	private static void tickCraft(MinecraftClient c) {
+		ScreenHandler h = c.player.playerScreenHandler;
+		switch (stage) {
+			case 0 -> {
+				closeScreen(c);
+				if (!h.getCursorStack().isEmpty()) {
+					stage = 9;
+					return;
+				}
+				int from = -1;
+				for (int s = 9; s <= 44; s++) {
+					if (isItem(h.getSlot(s).getStack(), craftWhat)) {
+						from = s;
+						break;
+					}
+				}
+				if (from < 0) {
+					done(5);
+					return;
+				}
+				click(c, h, from, 0, SlotActionType.PICKUP);
+				heldSlot = from;
+				stage = 1;
+				wait = human(2, 4);
+			}
+			case 1 -> {
+				// drop blocks one at a time into the first grid slot
+				if (craftLeft > 0 && !h.getCursorStack().isEmpty()) {
+					click(c, h, 1, 1, SlotActionType.PICKUP);
+					craftLeft--;
+					wait = human(1, 3);
+					return;
+				}
+				stage = 2;
+			}
+			case 2 -> {
+				if (!h.getCursorStack().isEmpty()) {
+					click(c, h, heldSlot, 0, SlotActionType.PICKUP); // rest back where it came from
+					wait = human(2, 4);
+					return;
+				}
+				stage = 3;
+				wait = human(3, 5);
+			}
+			case 3 -> {
+				if (!h.getSlot(0).getStack().isEmpty()) {
+					click(c, h, 0, 0, SlotActionType.QUICK_MOVE); // craft them all
+				}
+				stage = 4;
+				wait = human(4, 6);
+			}
+			case 4 -> {
+				if (!h.getSlot(1).getStack().isEmpty()) {
+					click(c, h, 1, 0, SlotActionType.QUICK_MOVE); // anything left back to the inventory
+				}
+				done(human(3, 6));
+			}
+			case 9 -> {
+				// something was on the cursor: put it down first
+				for (int s = 9; s <= 44; s++) {
+					if (h.getSlot(s).getStack().isEmpty()) {
+						click(c, h, s, 0, SlotActionType.PICKUP);
+						break;
+					}
+				}
+				stage = 0;
+				wait = 3;
+			}
+		}
+	}
+
+	// ===================================================================== commands
+
+	private static int status(FabricClientCommandSource src) {
+		src.sendFeedback(Text.literal("Blacksmith: " + (running ? "running (" + status + ")" : "stopped") + (learning ? ", LEARNING" : "")).formatted(Formatting.GOLD));
+		src.sendFeedback(Text.literal(String.format(Locale.ROOT, "  %d furnaces, %d molds, chest %s",
+				config.furnaces.size(), config.molds.size(), config.chest == null ? "not set" : config.chest[0] + " " + config.chest[1] + " " + config.chest[2])).formatted(Formatting.WHITE));
+		src.sendFeedback(Text.literal(String.format(Locale.ROOT, "  furnace slots: raw iron %s, coal %s, metal %s%s",
+				config.oreSlot < 0 ? "?" : config.oreSlot, config.fuelSlot < 0 ? "?" : config.fuelSlot,
+				config.metalSlots.isEmpty() ? "?" : config.metalSlots, config.metalNeedsEmptyCrucible ? " (with empty crucible tongs)" : "")).formatted(Formatting.WHITE));
+		src.sendFeedback(Text.literal(String.format(Locale.ROOT, "  wait %ds, cool %ds, tongs full at x%d", config.waitSeconds, config.coolSeconds, config.target)).formatted(Formatting.WHITE));
+		src.sendFeedback(Text.literal("  /smith learn | learn stop | start | stop | set chest | add furnace | add mold | molds scan | clear molds | clear furnaces | wait <s> | cool <s> | target <n>").formatted(Formatting.DARK_GRAY));
+		return 1;
+	}
+
+	private static int startBot(FabricClientCommandSource src) {
+		if (config.furnaces.isEmpty() || config.molds.isEmpty() || config.metalSlots.isEmpty()) {
+			src.sendError(Text.literal("Not learned yet. Run /smith learn and do one round by hand: fill a furnace with raw iron and coal, "
+					+ "take the filled crucible tongs out, pour into the molds, pick them up with tongs and put full tongs in the chest."));
+			return 0;
+		}
+		learning = false;
+		running = true;
+		task = Task.NONE;
+		wait = 0;
+		for (Furnace f : config.furnaces) {
+			f.readyAt = 0;
+			f.fails = 0;
+		}
+		for (Mold m : config.molds) {
+			m.state = 0;
+			m.fails = 0;
+			m.metal = null;
+		}
+		src.sendFeedback(Text.literal("Blacksmith bot started. /smith stop (or the toggle key) to stop.").formatted(Formatting.GREEN));
+		return 1;
+	}
+
+	private static BlockPos lookedBlock(MinecraftClient c) {
+		HitResult h = c.crosshairTarget;
+		return h instanceof BlockHitResult b && h.getType() == HitResult.Type.BLOCK ? b.getBlockPos() : null;
+	}
+
+	@Override
+	public void onInitializeClient() {
+		configFile = FabricLoader.getInstance().getConfigDir().resolve("blacksmith.json");
+		load();
+		KeyBinding.Category cat = KeyBinding.Category.create(Identifier.of("blacksmith", "main"));
+		toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding("key.blacksmith.toggle", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_UNKNOWN, cat));
+
+		ClientTickEvents.END_CLIENT_TICK.register(c -> {
+			tickCount++;
+			while (toggleKey.wasPressed()) {
+				if (running) {
+					stop();
+					say("Stopped.", Formatting.YELLOW);
+				} else if (c.player != null) {
+					running = true;
+					task = Task.NONE;
+					say("Started.", Formatting.GREEN);
+				}
+			}
+			if (c.player == null) {
+				if (running) {
+					stop();
+				}
+				return;
+			}
+			if (learning) {
+				learnTick(c);
+			}
+			if (running) {
+				tickBot(c);
+			}
+		});
+
+		UseBlockCallback.EVENT.register((player, world, hand, hit) -> {
+			if (world.isClient() && hand == Hand.MAIN_HAND) {
+				lastBlock = hit.getBlockPos();
+				if (learning && tongsLike(player.getMainHandStack()) && !isFurnace(lastBlock)) {
+					Use u = new Use();
+					u.held = player.getMainHandStack().copy();
+					u.heldSlot = player.getInventory().getSelectedSlot();
+					u.pos = Vec3d.ofCenter(lastBlock);
+					u.entity = false;
+					u.dueTick = tickCount + 6;
+					pendingUses.add(u);
+				}
+			}
+			return ActionResult.PASS;
+		});
+		UseEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
+			if (world.isClient() && hand == Hand.MAIN_HAND && learning && tongsLike(player.getMainHandStack())) {
+				Vec3d p = entity.getBoundingBox().getCenter();
+				for (Use u : pendingUses) {
+					if (u.pos.squaredDistanceTo(p) < 0.01) {
+						return ActionResult.PASS; // the same click reported twice
+					}
+				}
+				Use u = new Use();
+				u.held = player.getMainHandStack().copy();
+				u.heldSlot = player.getInventory().getSelectedSlot();
+				u.pos = p;
+				u.entity = true;
+				u.type = Registries.ENTITY_TYPE.getId(entity.getType()).toString();
+				u.dueTick = tickCount + 6;
+				pendingUses.add(u);
+			}
+			return ActionResult.PASS;
+		});
+
+		ClientCommandRegistrationCallback.EVENT.register((d, access) -> d.register(literal("smith")
+				.executes(ctx -> status(ctx.getSource()))
+				.then(literal("status").executes(ctx -> status(ctx.getSource())))
+				.then(literal("start").executes(ctx -> startBot(ctx.getSource())))
+				.then(literal("stop").executes(ctx -> {
+					stop();
+					ctx.getSource().sendFeedback(Text.literal("Blacksmith bot stopped.").formatted(Formatting.YELLOW));
+					return 1;
+				}))
+				.then(literal("learn")
+						.executes(ctx -> {
+							stop();
+							learning = true;
+							ctx.getSource().sendFeedback(Text.literal("Learning. Do one round by hand: open each crucible furnace and put raw iron and coal in, "
+									+ "take the filled crucible tongs out, right-click the molds with them, pick the metal up with tongs, "
+									+ "and put a full pair of tongs in the chest. Each thing it learns shows in chat. /smith learn stop when done.").formatted(Formatting.AQUA));
+							return 1;
+						})
+						.then(literal("stop").executes(ctx -> {
+							learning = false;
+							save();
+							return status(ctx.getSource());
+						})))
+				.then(literal("set").then(literal("chest").executes(ctx -> {
+					BlockPos b = lookedBlock(MinecraftClient.getInstance());
+					if (b == null) {
+						ctx.getSource().sendError(Text.literal("Look at the chest."));
+						return 0;
+					}
+					config.chest = new int[]{b.getX(), b.getY(), b.getZ()};
+					save();
+					ctx.getSource().sendFeedback(Text.literal("Chest set at " + b.toShortString()).formatted(Formatting.GREEN));
+					return 1;
+				})))
+				.then(literal("add")
+						.then(literal("furnace").executes(ctx -> {
+							BlockPos b = lookedBlock(MinecraftClient.getInstance());
+							if (b == null) {
+								ctx.getSource().sendError(Text.literal("Look at the crucible furnace."));
+								return 0;
+							}
+							lastBlock = b;
+							furnaceSeen(config.furnaceTitle);
+							return 1;
+						}))
+						.then(literal("mold").executes(ctx -> {
+							MinecraftClient c = MinecraftClient.getInstance();
+							Mold m = new Mold();
+							if (c.crosshairTarget instanceof EntityHitResult eh) {
+								Vec3d p = eh.getEntity().getBoundingBox().getCenter();
+								m.x = p.x;
+								m.y = p.y;
+								m.z = p.z;
+								m.entity = true;
+								m.type = Registries.ENTITY_TYPE.getId(eh.getEntity().getType()).toString();
+							} else {
+								BlockPos b = lookedBlock(c);
+								if (b == null) {
+									ctx.getSource().sendError(Text.literal("Look at a mold."));
+									return 0;
+								}
+								Vec3d p = Vec3d.ofCenter(b);
+								m.x = p.x;
+								m.y = p.y;
+								m.z = p.z;
+							}
+							config.molds.add(m);
+							save();
+							ctx.getSource().sendFeedback(Text.literal("Mold " + config.molds.size() + " added").formatted(Formatting.GREEN));
+							return 1;
+						})))
+				.then(literal("molds").then(literal("scan").executes(ctx -> {
+					// every entity of the same kind as the one you're looking at, at the same height, within 24 blocks
+					MinecraftClient c = MinecraftClient.getInstance();
+					if (!(c.crosshairTarget instanceof EntityHitResult eh)) {
+						ctx.getSource().sendError(Text.literal("Look at one mold (it has to be an entity for scan; otherwise use /smith add mold on each)."));
+						return 0;
+					}
+					Entity ref = eh.getEntity();
+					String type = Registries.ENTITY_TYPE.getId(ref.getType()).toString();
+					double y = ref.getBoundingBox().getCenter().y;
+					int added = 0;
+					for (Entity e : c.world.getOtherEntities(c.player, ref.getBoundingBox().expand(24, 2, 24))) {
+						if (!Registries.ENTITY_TYPE.getId(e.getType()).toString().equals(type)) {
+							continue;
+						}
+						Vec3d p = e.getBoundingBox().getCenter();
+						if (Math.abs(p.y - y) > 0.6) {
+							continue;
+						}
+						boolean known = false;
+						for (Mold m : config.molds) {
+							if (m.pos().squaredDistanceTo(p) < 0.25) {
+								known = true;
+							}
+						}
+						if (known) {
+							continue;
+						}
+						Mold m = new Mold();
+						m.x = p.x;
+						m.y = p.y;
+						m.z = p.z;
+						m.entity = true;
+						m.type = type;
+						config.molds.add(m);
+						added++;
+					}
+					save();
+					ctx.getSource().sendFeedback(Text.literal("Added " + added + " molds (" + config.molds.size() + " total, type " + type + ")").formatted(Formatting.GREEN));
+					return 1;
+				})))
+				.then(literal("clear")
+						.then(literal("molds").executes(ctx -> {
+							config.molds.clear();
+							save();
+							ctx.getSource().sendFeedback(Text.literal("Molds cleared").formatted(Formatting.YELLOW));
+							return 1;
+						}))
+						.then(literal("furnaces").executes(ctx -> {
+							config.furnaces.clear();
+							save();
+							ctx.getSource().sendFeedback(Text.literal("Furnaces cleared").formatted(Formatting.YELLOW));
+							return 1;
+						}))
+						.then(literal("all").executes(ctx -> {
+							config = new Config();
+							save();
+							ctx.getSource().sendFeedback(Text.literal("Everything forgotten").formatted(Formatting.YELLOW));
+							return 1;
+						})))
+				.then(literal("wait").then(argument("seconds", IntegerArgumentType.integer(1, 600)).executes(ctx -> {
+					config.waitSeconds = IntegerArgumentType.getInteger(ctx, "seconds");
+					save();
+					return status(ctx.getSource());
+				})))
+				.then(literal("cool").then(argument("seconds", IntegerArgumentType.integer(0, 600)).executes(ctx -> {
+					config.coolSeconds = IntegerArgumentType.getInteger(ctx, "seconds");
+					save();
+					return status(ctx.getSource());
+				})))
+				.then(literal("target").then(argument("n", IntegerArgumentType.integer(1, 10000)).executes(ctx -> {
+					config.target = IntegerArgumentType.getInteger(ctx, "n");
+					save();
+					return status(ctx.getSource());
+				})))
+		));
+	}
+
+	private static void load() {
+		try {
+			if (Files.exists(configFile)) {
+				Config c = GSON.fromJson(Files.readString(configFile), Config.class);
+				if (c != null) {
+					config = c;
+					if (config.furnaces == null) {
+						config.furnaces = new ArrayList<>();
+					}
+					if (config.molds == null) {
+						config.molds = new ArrayList<>();
+					}
+					if (config.metalSlots == null) {
+						config.metalSlots = new ArrayList<>();
+					}
+				}
+			}
+		} catch (Exception e) {
+			org.slf4j.LoggerFactory.getLogger("blacksmith").warn("Couldn't read {}", configFile, e);
+		}
+	}
+
+	static void save() {
+		try {
+			Files.writeString(configFile, GSON.toJson(config));
+		} catch (Exception e) {
+			org.slf4j.LoggerFactory.getLogger("blacksmith").warn("Couldn't write {}", configFile, e);
+		}
+	}
+}

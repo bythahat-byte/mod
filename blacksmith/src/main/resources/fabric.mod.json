@@ -1,0 +1,20 @@
+{
+	"schemaVersion": 1,
+	"id": "blacksmith",
+	"version": "${version}",
+	"name": "Blacksmith Bot",
+	"description": "Runs the crucible furnaces, molds and tongs of the server's blacksmith plugin, after learning the steps from one round you do by hand.",
+	"authors": ["bythahat"],
+	"license": "MIT",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["dev.blacksmith.Blacksmith"]
+	},
+	"mixins": ["blacksmith.mixins.json"],
+	"depends": {
+		"fabricloader": ">=0.17.0",
+		"minecraft": "~1.21.11",
+		"java": ">=21",
+		"fabric-api": "*"
+	}
+}
