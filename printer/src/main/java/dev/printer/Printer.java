@@ -50,7 +50,7 @@ public final class Printer implements ClientModInitializer {
 	private static KeyBinding toggleKey;
 	private static boolean enabled;
 	/** Blocks placed per second, and how far to reach. */
-	private static double perSecond = 6;
+	private static double perSecond = 12;
 	private static double range = 4.5;
 	/** Hotbar slot (0-8) the printer swaps items into when they're not in the hotbar. */
 	private static int swapSlot = 8;
@@ -168,7 +168,7 @@ public final class Printer implements ClientModInitializer {
 							ctx.getSource().sendFeedback(Text.literal("Printer may also place on faces it can't see (only works on servers without anti-cheat)").formatted(Formatting.YELLOW));
 							return 1;
 						})))
-				.then(literal("speed").then(argument("perSecond", DoubleArgumentType.doubleArg(0.5, 20)).executes(ctx -> {
+				.then(literal("speed").then(argument("perSecond", DoubleArgumentType.doubleArg(0.5, 60)).executes(ctx -> {
 					perSecond = DoubleArgumentType.getDouble(ctx, "perSecond");
 					ctx.getSource().sendFeedback(Text.literal("Printer speed: " + perSecond + " blocks/s").formatted(Formatting.GREEN));
 					return 1;
@@ -248,20 +248,8 @@ public final class Printer implements ClientModInitializer {
 		}
 		if (pending != null) {
 			finishPending(client);
-			return;
 		}
-		if (verifyPos != null && System.nanoTime() - verifyAt > 600_000_000L) {
-			if (client.world.getBlockState(verifyPos).getBlock() != verifyBlock) {
-				// the server didn't take it (out of reach for it, or something in the way): rest that spot after 2 misses
-				if (placeFails.merge(verifyPos, 1, Integer::sum) >= 2) {
-					skipUntil.put(verifyPos, System.nanoTime() + 30_000_000_000L);
-					placeFails.remove(verifyPos);
-				}
-			} else {
-				placeFails.remove(verifyPos);
-			}
-			verifyPos = null;
-		}
+		checkPlaced(client);
 		if (breakPos != null) {
 			tickBreak(client, schem);
 			return;
@@ -271,13 +259,18 @@ public final class Printer implements ClientModInitializer {
 			walkTick(client, schem); // get out from inside the walls before placing anything
 			return;
 		}
-		budget = Math.min(budget + perSecond / 20.0, 2);
+		budget = Math.min(budget + perSecond / 20.0, Math.max(2, perSecond / 20.0 + 1));
 		if (budget >= 1 && fix && startBreak(client, schem)) {
 			budget -= 1;
 			return;
 		}
-		if (budget >= 1 && (fixSettings(client, schem) || placeOne(client, schem))) {
-			budget -= 1;
+		// as many blocks this tick as the speed allows (several per tick at high speeds), all without moving the camera
+		for (int n = 0; n < 6 && budget >= 1; n++) {
+			if (fixSettings(client, schem) || placeOne(client, schem)) {
+				budget -= 1;
+			} else {
+				break;
+			}
 		}
 		if (walk) {
 			walkTick(client, schem);
@@ -291,6 +284,11 @@ public final class Printer implements ClientModInitializer {
 
 	/** Missing blocks around you (within {@code radius}), lowest first, then nearest. */
 	private static java.util.List<Missing> findMissing(MinecraftClient client, World schem, double radius, int below, int above) {
+		return findMissing(client, schem, radius, below, above, Integer.MIN_VALUE);
+	}
+
+	/** With {@code onlyDy}: just that one layer (relative to your feet), which is much quicker over a big area. */
+	private static java.util.List<Missing> findMissing(MinecraftClient client, World schem, double radius, int below, int above, int onlyDy) {
 		ClientPlayerEntity p = client.player;
 		Vec3d eye = p.getEyePos();
 		int r = (int) Math.ceil(radius);
@@ -300,6 +298,9 @@ public final class Printer implements ClientModInitializer {
 		for (int dx = -r; dx <= r; dx++) {
 			for (int dz = -r; dz <= r; dz++) {
 				for (int dy = -below; dy <= above; dy++) {
+					if (onlyDy != Integer.MIN_VALUE && dy != onlyDy) {
+						continue;
+					}
 					m.set(feet.getX() + dx, feet.getY() + dy, feet.getZ() + dz);
 					double d = eye.squaredDistanceTo(Vec3d.ofCenter(m));
 					if (d > radius * radius) {
@@ -375,13 +376,8 @@ public final class Printer implements ClientModInitializer {
 					return false; // let the server see the sneak first, place next tick
 				}
 			}
-			// turn to face the right way now; the click happens next tick, after the game has sent the
-			// new direction to the server the normal way (so the server places it facing the same way)
-			verifyWant = miss.want().getBlock();
-			pending = new Pending(how, pos, p.getYaw(), p.getPitch());
-			p.setYaw(how.yaw);
-			p.setPitch(how.pitch);
-			p.setHeadYaw(how.yaw);
+			// tell the server we look the right way, click, and look back: all in this tick, and your camera never moves
+			placeNow(client, how, pos, miss.want().getBlock());
 			lastPlacedAt = System.nanoTime();
 			return true;
 		}
@@ -410,6 +406,53 @@ public final class Printer implements ClientModInitializer {
 
 	private static Pending pending;
 	private static Block verifyWant;
+
+	/** Blocks placed and when, to check the server kept them. */
+	private record Placed(Block block, long at) {
+	}
+
+	private static final java.util.Map<BlockPos, Placed> placed = new java.util.HashMap<>();
+
+	private static void placeNow(MinecraftClient client, Placement how, BlockPos pos, Block want) {
+		ClientPlayerEntity p = client.player;
+		float yaw = p.getYaw(), pitch = p.getPitch();
+		boolean ground = p.isOnGround();
+		p.setYaw(how.yaw);
+		p.setPitch(how.pitch);
+		client.getNetworkHandler().sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(how.yaw, how.pitch, ground, p.horizontalCollision));
+		client.interactionManager.interactBlock(p, Hand.MAIN_HAND, how.hit);
+		p.swingHand(Hand.MAIN_HAND);
+		p.setYaw(yaw);
+		p.setPitch(pitch);
+		client.getNetworkHandler().sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(yaw, pitch, ground, p.horizontalCollision));
+		placed.put(pos, new Placed(want, System.nanoTime()));
+	}
+
+	/** After 0.6 s: did the server keep it? Spots it refuses twice are rested for 30 s. */
+	private static void checkPlaced(MinecraftClient client) {
+		if (verifyPos != null) {
+			placed.put(verifyPos, new Placed(verifyBlock, verifyAt));
+			verifyPos = null;
+		}
+		long now = System.nanoTime();
+		var it = placed.entrySet().iterator();
+		while (it.hasNext()) {
+			var e = it.next();
+			if (now - e.getValue().at() < 600_000_000L) {
+				continue;
+			}
+			BlockPos pos = e.getKey();
+			if (client.world.getBlockState(pos).getBlock() != e.getValue().block()) {
+				if (placeFails.merge(pos, 1, Integer::sum) >= 2) {
+					skipUntil.put(pos, now + 30_000_000_000L);
+					placeFails.remove(pos);
+				}
+			} else {
+				placeFails.remove(pos);
+			}
+			it.remove();
+		}
+	}
 
 	private static void finishPending(MinecraftClient client) {
 		Pending pd = pending;
@@ -607,43 +650,53 @@ public final class Printer implements ClientModInitializer {
 	private static int curLayer = Integer.MIN_VALUE;
 	private static int layerScanTicks = 1000;
 
+	/** Scan progress: one Y layer per tick, so a big area never freezes the game. */
+	private static int scanY = Integer.MIN_VALUE, scanHi;
+
 	private static void updateCurLayer(MinecraftClient client, World schem) {
-		if (++layerScanTicks < 20) {
-			return;
-		}
-		layerScanTicks = 0;
 		ClientPlayerEntity p = client.player;
 		BlockPos feet = p.getBlockPos();
+		if (scanY == Integer.MIN_VALUE) {
+			if (++layerScanTicks < 10) {
+				return;
+			}
+			layerScanTicks = 0;
+			scanY = Math.max(feet.getY() - 8, layerMin == Integer.MIN_VALUE ? -64 : layerMin);
+			scanHi = Math.min(feet.getY() + 10, layerMax == Integer.MAX_VALUE ? 320 : layerMax);
+		}
+		int y = scanY;
+		if (y > scanHi) {
+			curLayer = Integer.MIN_VALUE; // nothing left
+			scanY = Integer.MIN_VALUE;
+			return;
+		}
 		long now = System.nanoTime();
-		int lo = Math.max(feet.getY() - 8, layerMin == Integer.MIN_VALUE ? -64 : layerMin);
-		int hi = Math.min(feet.getY() + 10, layerMax == Integer.MAX_VALUE ? 320 : layerMax);
 		BlockPos.Mutable m = new BlockPos.Mutable();
-		for (int y = lo; y <= hi; y++) {
-			for (int dx = -40; dx <= 40; dx++) {
-				for (int dz = -40; dz <= 40; dz++) {
-					m.set(feet.getX() + dx, y, feet.getZ() + dz);
-					Long skip = skipUntil.get(m);
-					if (skip != null && skip > now) {
-						continue;
+		for (int dx = -40; dx <= 40; dx++) {
+			for (int dz = -40; dz <= 40; dz++) {
+				m.set(feet.getX() + dx, y, feet.getZ() + dz);
+				Long skip = skipUntil.get(m);
+				if (skip != null && skip > now) {
+					continue;
+				}
+				BlockState want = schem.getBlockState(m);
+				if (want.isAir() || !(want.getBlock().asItem() instanceof BlockItem)) {
+					continue;
+				}
+				BlockState have = client.world.getBlockState(m);
+				boolean missing = have != want && (have.isReplaceable() || isHalfSlabToDouble(have, want))
+						&& hasItem(p, want.getBlock().asItem()) && hasSupport(client, m, want);
+				if (missing || (fix && wrongToFix(client, schem, m))) {
+					if (y != curLayer && curLayer != Integer.MIN_VALUE) {
+						p.sendMessage(Text.literal("Printer: building layer Y " + y).formatted(Formatting.AQUA), true);
 					}
-					BlockState want = schem.getBlockState(m);
-					if (want.isAir() || !(want.getBlock().asItem() instanceof BlockItem)) {
-						continue;
-					}
-					BlockState have = client.world.getBlockState(m);
-					boolean missing = have != want && (have.isReplaceable() || isHalfSlabToDouble(have, want))
-							&& hasItem(p, want.getBlock().asItem()) && hasSupport(client, m, want);
-					if (missing || (fix && wrongToFix(client, schem, m))) {
-						if (y != curLayer && curLayer != Integer.MIN_VALUE) {
-							p.sendMessage(Text.literal("Printer: building layer Y " + y).formatted(Formatting.AQUA), true);
-						}
-						curLayer = y;
-						return;
-					}
+					curLayer = y;
+					scanY = Integer.MIN_VALUE; // lowest layer with work found: start over in a bit
+					return;
 				}
 			}
 		}
-		curLayer = Integer.MIN_VALUE;
+		scanY++;
 	}
 
 	// ---------------------------------------------------------------- walking
@@ -847,7 +900,8 @@ public final class Printer implements ClientModInitializer {
 			walkTarget = null;
 			walkTargetWant = null;
 			if (curLayer != Integer.MIN_VALUE) {
-				for (Missing miss : findMissing(client, schem, 34, 8, 10)) {
+				int dyLayer = curLayer - p.getBlockPos().getY();
+				for (Missing miss : findMissing(client, schem, 34, Math.max(0, -dyLayer), Math.max(0, dyLayer), dyLayer)) {
 					if (miss.pos().getY() != curLayer) {
 						continue;
 					}
@@ -959,10 +1013,13 @@ public final class Printer implements ClientModInitializer {
 			return false;
 		}
 		float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
-		p.setYaw(yaw);
-		p.setHeadYaw(yaw);
+		// turn smoothly instead of snapping, and keep walking through gentle turns
+		float diff = net.minecraft.util.math.MathHelper.wrapDegrees(yaw - p.getYaw());
+		float step = Math.min(Math.abs(diff), 12f + Math.abs(diff) * 0.35f);
+		p.setYaw(p.getYaw() + Math.copySign(step, diff));
+		p.setHeadYaw(p.getYaw());
 		// ease off near the last spot so you don't slide past it (or off an edge)
-		boolean go = !last || d > 0.7 || p.getVelocity().horizontalLength() < 0.06;
+		boolean go = Math.abs(diff) < 60 && (!last || d > 0.7 || p.getVelocity().horizontalLength() < 0.06);
 		setWalkKeys(client, go, false);
 		return true;
 	}
@@ -1299,8 +1356,7 @@ public final class Printer implements ClientModInitializer {
 		for (int i = 0; i < 9; i++) {
 			if (inv.getStack(i).isOf(item)) {
 				if (inv.getSelectedSlot() != i) {
-					KeyBinding.onKeyPressed(InputUtil.fromTranslationKey(client.options.hotbarKeys[i].getBoundKeyTranslationKey()));
-					return false; // switch this tick, place next tick
+					inv.setSelectedSlot(i); // the click below sends the new slot to the server first
 				}
 				return true;
 			}

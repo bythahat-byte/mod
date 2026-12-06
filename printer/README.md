@@ -10,7 +10,7 @@ Places the blocks of the schematic you've loaded and placed in **Litematica**, a
 ```
 /printer on | off
 /printer walk on     walk to the rest of the build by itself (off = stay where you are)
-/printer speed 6        blocks per second (lower it if the server complains)
+/printer speed 12       blocks per second, up to 60 (lower it if the server complains)
 /printer range 4.5      how far it reaches
 /printer slot 9         hotbar slot items from the inventory are swapped into
 /printer layers 64 70   only build Y 64 to 70 (one number = one layer, "here" = your feet, "all" = everything)
