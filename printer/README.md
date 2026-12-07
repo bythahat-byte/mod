@@ -28,6 +28,11 @@ the ground (about 3 blocks above your feet), so for tall walls, stand on the wal
 Fixing mistakes: blocks that don't match the schematic (wrong block, or facing the wrong way) are broken
 with the best tool in your inventory (axe, pickaxe, shovel, ...) and the right block is placed instead.
 It never breaks anything where the schematic wants air. Each spot is tried at most 3 times.
+Facing/axis: every placed block is checked a moment later. If the server turned it a different way
+(a log standing up instead of lying down, stairs facing round, ...) it's broken and placed again by
+clicking a different face, and that face is never used for that spot again. Blocks facing the wrong
+way are fixed on any layer in reach (not only the one being built), when there's a face to place
+them back the right way.
 Snow layers (even one layer) on or right next to the build are shovelled away first; snow up to half a block deep is walked over.
 /printer fix on | off        (on by default)
 /printer strict on | off     on (default): only place on faces it can actually see, like a player.

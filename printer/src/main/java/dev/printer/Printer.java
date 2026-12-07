@@ -159,6 +159,8 @@ public final class Printer implements ClientModInitializer {
 						.then(literal("on").executes(ctx -> {
 							fix = true;
 							breakCounts.clear();
+							badSides.clear();
+							misplaced.clear();
 							ctx.getSource().sendFeedback(Text.literal("Printer breaks wrong blocks (best axe / pickaxe / shovel you have) and places the right ones").formatted(Formatting.GREEN));
 							return 1;
 						}))
@@ -207,6 +209,8 @@ public final class Printer implements ClientModInitializer {
 		} else {
 			skipUntil.clear();
 			breakCounts.clear();
+			badSides.clear();
+			misplaced.clear();
 			placeFails.clear();
 			curLayer = Integer.MIN_VALUE;
 			layerScanTicks = 1000;
@@ -388,7 +392,7 @@ public final class Printer implements ClientModInitializer {
 				}
 			}
 			// tell the server we look the right way, click, and look back: all in this tick, and your camera never moves
-			placeNow(client, how, pos, miss.want().getBlock());
+			placeNow(client, how, pos, miss.want());
 			lastPlacedAt = System.nanoTime();
 			return true;
 		}
@@ -419,12 +423,18 @@ public final class Printer implements ClientModInitializer {
 	private static Block verifyWant;
 
 	/** Blocks placed and when, to check the server kept them. */
-	private record Placed(Block block, long at) {
+	private record Placed(Block block, BlockState want, Direction side, long at) {
 	}
+
+	/** Faces that gave the wrong facing/axis on the server for a spot: not clicked again there. */
+	private static final java.util.Map<BlockPos, java.util.EnumSet<Direction>> badSides = new java.util.HashMap<>();
+
+	/** Spots the printer itself placed facing the wrong way: broken and placed again, on any layer. */
+	private static final java.util.Set<BlockPos> misplaced = new java.util.HashSet<>();
 
 	private static final java.util.Map<BlockPos, Placed> placed = new java.util.HashMap<>();
 
-	private static void placeNow(MinecraftClient client, Placement how, BlockPos pos, Block want) {
+	private static void placeNow(MinecraftClient client, Placement how, BlockPos pos, BlockState want) {
 		ClientPlayerEntity p = client.player;
 		float yaw = p.getYaw(), pitch = p.getPitch();
 		boolean ground = p.isOnGround();
@@ -436,13 +446,13 @@ public final class Printer implements ClientModInitializer {
 		p.setYaw(yaw);
 		p.setPitch(pitch);
 		client.getNetworkHandler().sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(yaw, pitch, ground, p.horizontalCollision));
-		placed.put(pos, new Placed(want, System.nanoTime()));
+		placed.put(pos, new Placed(want.getBlock(), want, how.hit.getSide(), System.nanoTime()));
 	}
 
 	/** After 0.6 s: did the server keep it? Spots it refuses twice are rested for 30 s. */
 	private static void checkPlaced(MinecraftClient client) {
 		if (verifyPos != null) {
-			placed.put(verifyPos, new Placed(verifyBlock, verifyAt));
+			placed.put(verifyPos, new Placed(verifyBlock, null, null, verifyAt));
 			verifyPos = null;
 		}
 		long now = System.nanoTime();
@@ -453,7 +463,20 @@ public final class Printer implements ClientModInitializer {
 				continue;
 			}
 			BlockPos pos = e.getKey();
-			if (client.world.getBlockState(pos).getBlock() != e.getValue().block()) {
+			BlockState have = client.world.getBlockState(pos);
+			Placed pl = e.getValue();
+			if (have.getBlock() == pl.block() && pl.want() != null && !placementMatches(have, pl.want())
+					&& !isHalfSlabToDouble(have, pl.want())) {
+				// the server turned it a different way than we worked out (e.g. a log standing up): never click
+				// that face for this spot again, and break it so it gets placed again the right way
+				if (pl.side() != null) {
+					badSides.computeIfAbsent(pos, k -> java.util.EnumSet.noneOf(Direction.class)).add(pl.side());
+				}
+				misplaced.add(pos);
+				it.remove();
+				continue;
+			}
+			if (have.getBlock() != pl.block()) {
 				if (placeFails.merge(pos, 1, Integer::sum) >= 2) {
 					skipUntil.put(pos, now + 30_000_000_000L);
 					placeFails.remove(pos);
@@ -1310,11 +1333,68 @@ public final class Printer implements ClientModInitializer {
 	}
 
 	private static boolean wrongToFix(MinecraftClient client, World schem, BlockPos pos) {
-		if (!inLayers(pos) || breakCounts.getOrDefault(pos, 0) >= 3) {
+		var bad = badSides.get(pos);
+		if (!inLayers(pos) || breakCounts.getOrDefault(pos, 0) >= 3 + (bad == null ? 0 : bad.size())) {
 			return false;
 		}
 		BlockState have = client.world.getBlockState(pos);
 		return isWrong(have, schem.getBlockState(pos)) && have.getHardness(client.world, pos) >= 0;
+	}
+
+	/**
+	 * The right block but facing the wrong way (a log standing up, stairs turned round, ...): fixed on any
+	 * layer, as long as it can be placed back the right way once it's gone.
+	 */
+	private static boolean turnedWrong(MinecraftClient client, World schem, BlockPos pos) {
+		BlockState have = client.world.getBlockState(pos);
+		BlockState want = schem.getBlockState(pos);
+		if (have.getBlock() != want.getBlock() || placementMatches(have, want) || isHalfSlabToDouble(have, want)) {
+			return false;
+		}
+		if (misplaced.contains(pos)) {
+			return true;
+		}
+		return canPlaceRight(client, pos.toImmutable(), want);
+	}
+
+	/** Is there a solid neighbour face that would give the wanted facing/axis (ignoring what's in the way)? */
+	private static boolean canPlaceRight(MinecraftClient client, BlockPos pos, BlockState want) {
+		ClientPlayerEntity p = client.player;
+		Block block = want.getBlock();
+		ItemStack stack = new ItemStack(block.asItem());
+		float oldYaw = p.getYaw(), oldPitch = p.getPitch();
+		var bad = badSides.get(pos);
+		try {
+			for (Direction d : Direction.values()) {
+				BlockPos neighbor = pos.offset(d);
+				BlockState ns = client.world.getBlockState(neighbor);
+				if (ns.isReplaceable() || ns.isAir()) {
+					continue;
+				}
+				Direction face = d.getOpposite();
+				if (bad != null && bad.contains(face)) {
+					continue;
+				}
+				Vec3d hitVec = Vec3d.ofCenter(neighbor).add(face.getOffsetX() * 0.5, face.getOffsetY() * 0.5, face.getOffsetZ() * 0.5);
+				BlockHitResult hit = new BlockHitResult(hitVec, face, neighbor, false);
+				for (float yaw : new float[] {0, 90, 180, -90}) {
+					for (float pitch : new float[] {0, 60, -60}) {
+						p.setYaw(yaw);
+						p.setPitch(pitch);
+						BlockState result = block.getPlacementState(new ItemPlacementContext(p, Hand.MAIN_HAND, stack, hit));
+						if (result != null && placementMatches(result, want)) {
+							return true;
+						}
+					}
+				}
+			}
+		} catch (Throwable t) {
+			return false;
+		} finally {
+			p.setYaw(oldYaw);
+			p.setPitch(oldPitch);
+		}
+		return false;
 	}
 
 	private static BlockPos nearestWrong(MinecraftClient client, World schem, int radius, long now) {
@@ -1423,7 +1503,7 @@ public final class Printer implements ClientModInitializer {
 					if (eye.squaredDistanceTo(Vec3d.ofCenter(m)) > range * range) {
 						continue;
 					}
-					boolean wrongHere = m.getY() == curLayer && wrongToFix(client, schem, m);
+					boolean wrongHere = (m.getY() == curLayer || turnedWrong(client, schem, m)) && wrongToFix(client, schem, m);
 					if (!wrongHere && !snowToClear(client, schem, m)) {
 						continue;
 					}
@@ -1466,6 +1546,7 @@ public final class Printer implements ClientModInitializer {
 		ClientPlayerEntity p = client.player;
 		BlockState have = client.world.getBlockState(breakPos);
 		if (!isWrong(have, schem.getBlockState(breakPos)) && !(isSnow(have) && !isSnow(schem.getBlockState(breakPos)))) {
+			misplaced.remove(breakPos);
 			breakPos = null; // gone (or fixed): the placer puts the right one in
 			lastPlacedAt = System.nanoTime();
 			return;
@@ -1555,6 +1636,7 @@ public final class Printer implements ClientModInitializer {
 		float[] pitches = {0, 60, -60, 89, -89};
 		double[] yOffsets = {0.5, 0.9, 0.1};
 		Placement found = null;
+		var bad = badSides.get(pos);
 		try {
 			// clicking an existing half slab to make it double
 			if (isHalfSlabToDouble(client.world.getBlockState(pos), want)) {
@@ -1573,6 +1655,9 @@ public final class Printer implements ClientModInitializer {
 					continue;
 				}
 				Direction face = d.getOpposite();
+				if (bad != null && bad.contains(face)) {
+					continue; // the server placed it the wrong way when we clicked this face before
+				}
 				Vec3d normal = new Vec3d(face.getOffsetX(), face.getOffsetY(), face.getOffsetZ());
 				Vec3d faceCenter = Vec3d.ofCenter(neighbor).add(normal.multiply(0.5));
 				if (eye.subtract(faceCenter).dotProduct(normal) <= 0) {
@@ -1612,6 +1697,9 @@ public final class Printer implements ClientModInitializer {
 					continue; // need something solid to click on
 				}
 				Direction face = d.getOpposite(); // the face of the neighbour that touches our spot
+				if (bad != null && bad.contains(face)) {
+					continue;
+				}
 				for (double yo : yOffsets) {
 					Vec3d hitVec = Vec3d.ofCenter(neighbor).add(face.getOffsetX() * 0.5, face.getOffsetY() * 0.5, face.getOffsetZ() * 0.5);
 					if (face.getAxis() != Direction.Axis.Y) {
