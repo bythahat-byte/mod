@@ -325,7 +325,7 @@ public final class Printer implements ClientModInitializer {
 						continue;
 					}
 					BlockState have = client.world.getBlockState(m);
-					if (have == want || !(have.isReplaceable() || isHalfSlabToDouble(have, want))) {
+					if (have == want || !(have.isReplaceable() || isHalfSlabToDouble(have, want)) || (fix && isSnow(have) && !isSnow(want))) {
 						continue; // already right, or something else is in the way (don't break things)
 					}
 					out.add(new Missing(m.toImmutable(), want, Math.sqrt(d)));
@@ -701,7 +701,7 @@ public final class Printer implements ClientModInitializer {
 					continue;
 				}
 				BlockState have = client.world.getBlockState(m);
-				boolean missing = have != want && (have.isReplaceable() || isHalfSlabToDouble(have, want))
+				boolean missing = have != want && (have.isReplaceable() || isHalfSlabToDouble(have, want)) && !(fix && isSnow(have) && !isSnow(want))
 						&& hasItem(p, want.getBlock().asItem()) && hasSupport(client, m, want);
 				if (missing || (fix && wrongToFix(client, schem, m))) {
 					if (y != curLayer && curLayer != Integer.MIN_VALUE) {
@@ -756,7 +756,8 @@ public final class Printer implements ClientModInitializer {
 			for (int k = 0; k < g.size; k++) {
 				int x = g.x0 + i, z = g.z0 + k, idx = i * g.size + k;
 				m.set(x, g.y, z);
-				boolean feetClear = w.getBlockState(m).getCollisionShape(w, m).isEmpty() && w.getFluidState(m).isEmpty();
+				BlockState feetState = w.getBlockState(m);
+				boolean feetClear = (feetState.getCollisionShape(w, m).isEmpty() || lowSnow(feetState)) && w.getFluidState(m).isEmpty();
 				boolean schemFeet = schemWall(schem, m), schemFeetAny = !schem.getBlockState(m).isAir();
 				m.set(x, g.y + 1, z);
 				boolean headClear = w.getBlockState(m).getCollisionShape(w, m).isEmpty();
@@ -1260,7 +1261,20 @@ public final class Printer implements ClientModInitializer {
 	private static final java.util.Map<BlockPos, Integer> breakCounts = new java.util.HashMap<>();
 
 	/** A block is there, but not the one (or not facing the way) the schematic wants. */
+	/** Snow layers on the ground. */
+	private static boolean isSnow(BlockState s) {
+		return s.getBlock() instanceof net.minecraft.block.SnowBlock;
+	}
+
+	/** Snow low enough to just walk over (up to 4 layers = half a block). */
+	private static boolean lowSnow(BlockState s) {
+		return isSnow(s) && s.get(net.minecraft.block.SnowBlock.LAYERS) <= 4;
+	}
+
 	private static boolean isWrong(BlockState have, BlockState want) {
+		if (isSnow(have) && !want.isAir() && !isSnow(want) && want.getBlock().asItem() instanceof BlockItem) {
+			return true; // snow where a block goes: shovel it away first (it hides the face to place against)
+		}
 		if (want.isAir() || have.isAir() || have.isReplaceable() || !(want.getBlock().asItem() instanceof BlockItem)) {
 			return false;
 		}
