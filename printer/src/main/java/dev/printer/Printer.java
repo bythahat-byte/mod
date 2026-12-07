@@ -230,9 +230,11 @@ public final class Printer implements ClientModInitializer {
 			stopBreaking(client);
 			walkTarget = null;
 			walkPath.clear();
+			edgePos = null;
 		} else {
 			skipUntil.clear();
 			layerSkip.clear();
+			edgePos = null;
 			breakCounts.clear();
 			badSides.clear();
 			misplaced.clear();
@@ -298,6 +300,10 @@ public final class Printer implements ClientModInitializer {
 		updateCurLayer(client, schem);
 		if (walk && trappedInside(client, schem)) {
 			walkTick(client, schem); // get out from inside the walls before placing anything
+			return;
+		}
+		if (edgePos != null) {
+			edgeTick(client);
 			return;
 		}
 		budget = Math.min(budget + perSecond / 20.0, Math.max(2, perSecond / 20.0 + 1));
@@ -436,6 +442,19 @@ public final class Printer implements ClientModInitializer {
 			}
 			Placement how = findPlacement(client, pos, miss.want());
 			if (how == null) {
+				// the face that gives the right facing can't be seen from here (e.g. the end of the log you're
+				// standing on, for the next log of a beam): sneak to the edge, lean over and click it from there
+				if (edgePos == null && p.isOnGround()) {
+					BlockPos cell = p.getBlockPos();
+					Vec3d at = edgeSpot(client, cell.getX(), cell.getZ(), cell.getY(), pos, miss.want());
+					if (at != null) {
+						edgePos = pos;
+						edgeWant = miss.want();
+						edgePt = at;
+						edgeUntil = System.nanoTime() + 4_000_000_000L;
+						return false;
+					}
+				}
 				continue;
 			}
 			if (!escapes(client, schem, p.getBlockPos(), pos)) {
@@ -455,6 +474,79 @@ public final class Printer implements ClientModInitializer {
 			return true;
 		}
 		return false;
+	}
+
+	/** Leaning over an edge to place a block: the block, and where to stand (sneaking). */
+	private static BlockPos edgePos;
+	private static BlockState edgeWant;
+	private static Vec3d edgePt;
+	private static long edgeUntil;
+
+	/** Sneaking, your middle can be up to 0.8 past the middle of the block you stand on; 0.7 is safely on it. */
+	private static final double EDGE_OUT = 0.7, SNEAK_EYE = 1.27;
+
+	/**
+	 * Standing on block column (x, z) at feet level y: a spot at one of its edges (sneaking) from which {@code pos}
+	 * can be placed the right way, as a real player would by leaning over the edge. Null if none.
+	 */
+	private static Vec3d edgeSpot(MinecraftClient client, int x, int z, int y, BlockPos pos, BlockState want) {
+		World w = client.world;
+		BlockPos feet = new BlockPos(x, y, z);
+		if (w.getBlockState(feet.down()).getCollisionShape(w, feet.down()).isEmpty()) {
+			return null; // nothing to stand on
+		}
+		for (Direction h : Direction.Type.HORIZONTAL) {
+			BlockPos side = feet.offset(h);
+			if (!w.getBlockState(side).getCollisionShape(w, side).isEmpty() || !w.getBlockState(side.up()).getCollisionShape(w, side.up()).isEmpty()) {
+				continue; // a wall there: you can't lean out that way
+			}
+			double cx = x + 0.5 + h.getOffsetX() * EDGE_OUT, cz = z + 0.5 + h.getOffsetZ() * EDGE_OUT;
+			if (new net.minecraft.util.math.Box(cx - 0.3, y, cz - 0.3, cx + 0.3, y + 1.5, cz + 0.3).intersects(new net.minecraft.util.math.Box(pos))) {
+				continue; // you'd be in the way of the block
+			}
+			if (findPlacement(client, pos, want, new Vec3d(cx, y + SNEAK_EYE, cz), true) != null) {
+				return new Vec3d(cx, y, cz);
+			}
+		}
+		return null;
+	}
+
+	/** Sneaks to the edge spot, then places the block from there. */
+	private static void edgeTick(MinecraftClient client) {
+		ClientPlayerEntity p = client.player;
+		long now = System.nanoTime();
+		BlockState have = client.world.getBlockState(edgePos);
+		boolean stillMissing = have != edgeWant && (have.isReplaceable() || isHalfSlabToDouble(have, edgeWant));
+		if (!stillMissing || now > edgeUntil || !p.isOnGround() && p.getVelocity().y < -0.2) {
+			if (stillMissing) {
+				skipUntil.put(edgePos, now + 30_000_000_000L); // couldn't do it: try others for a while
+			}
+			edgePos = null;
+			stopWalking(client);
+			return;
+		}
+		client.options.sneakKey.setPressed(true); // sneaking: you can't walk off the edge
+		sneakHold = 10;
+		double dx = edgePt.x - p.getX(), dz = edgePt.z - p.getZ();
+		double d = Math.sqrt(dx * dx + dz * dz);
+		if (p.isSneaking() && holdItem(client, edgeWant.getBlock().asItem())) {
+			Placement how = findPlacement(client, edgePos, edgeWant);
+			if (how != null && !p.getBoundingBox().intersects(new net.minecraft.util.math.Box(edgePos))) {
+				stopWalking(client);
+				placeNow(client, how, edgePos, edgeWant);
+				lastPlacedAt = now;
+				edgePos = null;
+				return;
+			}
+		}
+		if (d > 0.05) {
+			float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+			p.setYaw(yaw);
+			p.setHeadYaw(yaw);
+			setWalkKeys(client, p.isSneaking(), false);
+		} else {
+			stopWalking(client);
+		}
 	}
 
 	/** Something solid next to it to click on (or a half slab to turn into a double one). */
@@ -1331,6 +1423,10 @@ public final class Printer implements ClientModInitializer {
 	private static boolean facesRightFrom(MinecraftClient client, Vec3d eye, BlockPos target, BlockState want, int cell) {
 		if (findPlacement(client, target, want, eye, true) != null) {
 			return true;
+		}
+		BlockPos cellFeet = BlockPos.ofFloored(eye.x, eye.y - 1.62, eye.z);
+		if (edgeSpot(client, cellFeet.getX(), cellFeet.getZ(), cellFeet.getY(), target, want) != null) {
+			return true; // from the edge of that spot (sneaking, leaning over)
 		}
 		if (plainGoal < 0) {
 			plainGoal = cell;

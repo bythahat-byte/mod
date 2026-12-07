@@ -46,6 +46,10 @@ If that spot has nothing to hold the dirt up either, it stacks 2: e.g. for a log
 puts dirt 2 below (on the ground) and 1 below on top of it, or 2 above and 1 above under a ceiling. Dirt runs out → cobblestone, netherrack or cobbled deepslate.
 /printer scaffold on | off       (on by default)
 /printer scaffold item <id>      e.g. /printer scaffold item cobblestone
+Leaning over edges: when the face that gives the right facing can only be seen from past the edge of
+the block you're on (e.g. the end of the log you're standing on, for the next log of a beam along a wall
+top), the printer sneaks to the edge (so you can't fall), leans over and clicks it from there, like you
+would by hand. The walker also counts those edge spots when choosing where to go.
 Unreachable layers: if nothing left on the lowest layer can be reached from the level you're on (e.g.
 the floor below while you're standing on a wall), that layer is left for 30 s and the layers above are
 built meanwhile; it's tried again after that (or when you go down to it).
