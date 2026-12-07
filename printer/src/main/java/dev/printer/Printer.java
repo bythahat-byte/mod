@@ -1105,9 +1105,10 @@ public final class Printer implements ClientModInitializer {
 
 	/** From these eyes, a face of {@code pos} itself can be seen and hit (for breaking). */
 	private static boolean canHitFrom(MinecraftClient client, Vec3d eye, BlockPos pos) {
+		net.minecraft.util.math.Box box = shapeBox(client, pos);
 		for (Direction face : Direction.values()) {
 			Vec3d normal = new Vec3d(face.getOffsetX(), face.getOffsetY(), face.getOffsetZ());
-			Vec3d pt = Vec3d.ofCenter(pos).add(normal.multiply(0.5));
+			Vec3d pt = shapePoint(box, face, 0.5, 0.5);
 			if (eye.subtract(pt).dotProduct(normal) <= 0 || eye.distanceTo(pt) > range - 0.3) {
 				continue;
 			}
@@ -1681,14 +1682,15 @@ public final class Printer implements ClientModInitializer {
 	private static Object[] visibleFace(MinecraftClient client, BlockPos pos, Vec3d eye) {
 		ClientPlayerEntity p = client.player;
 		double[] grid = {0.5, 0.25, 0.75};
+		net.minecraft.util.math.Box box = shapeBox(client, pos);
 		for (Direction face : Direction.values()) {
 			Vec3d normal = new Vec3d(face.getOffsetX(), face.getOffsetY(), face.getOffsetZ());
-			if (eye.subtract(Vec3d.ofCenter(pos).add(normal.multiply(0.5))).dotProduct(normal) <= 0) {
+			if (eye.subtract(shapePoint(box, face, 0.5, 0.5)).dotProduct(normal) <= 0) {
 				continue;
 			}
 			for (double u : grid) {
 				for (double v : grid) {
-					Vec3d pt = facePoint(pos, face, u, v);
+					Vec3d pt = shapePoint(box, face, u, v);
 					if (eye.distanceTo(pt) > range) {
 						continue;
 					}
@@ -1985,6 +1987,35 @@ public final class Printer implements ClientModInitializer {
 			p.setPitch(oldPitch);
 		}
 		return found;
+	}
+
+	/**
+	 * The block's real outline in the world (a snow layer is only 2/16 high, a slab half a block), so aiming at it
+	 * from above hits the snow and not the air over it. A full block if it has no outline.
+	 */
+	private static net.minecraft.util.math.Box shapeBox(MinecraftClient client, BlockPos pos) {
+		try {
+			var shape = client.world.getBlockState(pos).getOutlineShape(client.world, pos);
+			if (!shape.isEmpty()) {
+				return shape.getBoundingBox().offset(pos);
+			}
+		} catch (Throwable ignored) {
+		}
+		return new net.minecraft.util.math.Box(pos);
+	}
+
+	/** A point on a face of that outline: u and v (0-1) across the face. */
+	private static Vec3d shapePoint(net.minecraft.util.math.Box b, Direction face, double u, double v) {
+		double x = b.minX + (b.maxX - b.minX) * u;
+		double y = b.minY + (b.maxY - b.minY) * v;
+		return switch (face) {
+			case UP -> new Vec3d(x, b.maxY, b.minZ + (b.maxZ - b.minZ) * v);
+			case DOWN -> new Vec3d(x, b.minY, b.minZ + (b.maxZ - b.minZ) * v);
+			case NORTH -> new Vec3d(x, y, b.minZ);
+			case SOUTH -> new Vec3d(x, y, b.maxZ);
+			case WEST -> new Vec3d(b.minX, y, b.minZ + (b.maxZ - b.minZ) * u);
+			case EAST -> new Vec3d(b.maxX, y, b.minZ + (b.maxZ - b.minZ) * u);
+		};
 	}
 
 	/** A point on a block face: u and v (0-1) across the face. */
