@@ -33,6 +33,11 @@ Facing/axis: every placed block is checked a moment later. If the server turned 
 clicking a different face, and that face is never used for that spot again. Blocks facing the wrong
 way are fixed on any layer in reach (not only the one being built), when there's a face to place
 them back the right way.
+Up/down facing blocks: when walking to a block, the printer picks a spot to stand where the block will
+come out facing the right way: a log standing up gets the top of the block below (or the bottom of the
+one above) clicked; an observer, piston, dispenser or dropper facing up or down gets placed from close
+by, looking steeply down or up at it; a top slab, upside-down stairs or a top trapdoor gets the upper half
+of a side face clicked. If no spot works, it goes where it can at least place it.
 Snow layers (even one layer) on or right next to the build are shovelled away first; snow up to half a block deep is walked over.
 /printer fix on | off        (on by default)
 /printer strict on | off     on (default): only place on faces it can actually see, like a player.

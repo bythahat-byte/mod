@@ -1068,6 +1068,24 @@ public final class Printer implements ClientModInitializer {
 		return true;
 	}
 
+	/** First spot found that can place the block at all (facing not checked), for when none gives the right facing. */
+	private static int plainGoal = -1;
+
+	/**
+	 * Would the block come out facing the right way from there (e.g. a log standing up needs the top of the block
+	 * below, an observer/piston facing up or down needs you to look steeply down or up at it)? Remembers the first
+	 * spot that fails only on facing, to fall back on.
+	 */
+	private static boolean facesRightFrom(MinecraftClient client, Vec3d eye, BlockPos target, BlockState want, int cell) {
+		if (findPlacement(client, target, want, eye, true) != null) {
+			return true;
+		}
+		if (plainGoal < 0) {
+			plainGoal = cell;
+		}
+		return false;
+	}
+
 	private static boolean canWorkFrom(MinecraftClient client, Vec3d eye, BlockPos target, BlockState want) {
 		return want != null ? canPlaceFrom(client, eye, target, want) : canHitFrom(client, eye, target);
 	}
@@ -1168,7 +1186,8 @@ public final class Printer implements ClientModInitializer {
 		q.add(new double[] {0, start});
 		int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
 		int goal = -1;
-		double firstGoalDist = -1, bestScore = -1e18;
+		plainGoal = -1;
+		double firstGoalDist = -1, bestScore = -1e18, plainDist = -1;
 		int checked = 0;
 		while (!q.isEmpty()) {
 			double[] cur = q.poll();
@@ -1186,11 +1205,18 @@ public final class Printer implements ClientModInitializer {
 				if (firstGoalDist >= 0 && (cur[0] > firstGoalDist + 4 || checked >= 40)) {
 					break; // looked far enough past the first spot that works
 				}
+				if (plainGoal >= 0 && plainDist < 0) {
+					plainDist = cur[0];
+				}
+				if (firstGoalDist < 0 && plainDist >= 0 && cur[0] > plainDist + 6) {
+					break; // no spot nearby gives the right facing
+				}
 				double ex = g.x0 + ci + 0.5, ez = g.z0 + ck + 0.5;
 				if (tc.squaredDistanceTo(ex, g.y + 1.62, ez) <= reach * reach
 						&& !new net.minecraft.util.math.Box(g.x0 + ci + 0.2, g.y, g.z0 + ck + 0.2, g.x0 + ci + 0.8, g.y + 1.8, g.z0 + ck + 0.8)
 								.intersects(new net.minecraft.util.math.Box(target))
-						&& canWorkFrom(client, new Vec3d(ex, g.y + 1.62, ez), target, want)) {
+						&& canWorkFrom(client, new Vec3d(ex, g.y + 1.62, ez), target, want)
+						&& (want == null || facesRightFrom(client, new Vec3d(ex, g.y + 1.62, ez), target, want, c))) {
 					if (firstGoalDist < 0) {
 						firstGoalDist = cur[0];
 					}
@@ -1226,6 +1252,9 @@ public final class Printer implements ClientModInitializer {
 					q.add(new double[] {nd, n});
 				}
 			}
+		}
+		if (goal < 0) {
+			goal = plainGoal; // nowhere gives the right facing: go where it can at least be placed
 		}
 		if (goal < 0) {
 			return false;
