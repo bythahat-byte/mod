@@ -38,6 +38,12 @@ come out facing the right way: a log standing up gets the top of the block below
 one above) clicked; an observer, piston, dispenser or dropper facing up or down gets placed from close
 by, looking steeply down or up at it; a top slab, upside-down stairs or a top trapdoor gets the upper half
 of a side face clicked. If no spot works, it goes where it can at least place it.
+Temporary blocks: when a block needs a face to click that isn't there (a log standing up with nothing
+above or below, a log lying sideways on top of a wall, an end rod pointing down, a block floating in the
+air), the printer puts down dirt next to it where the schematic wants air, places the block against it,
+then breaks the dirt with a shovel. Dirt runs out → cobblestone, netherrack or cobbled deepslate.
+/printer scaffold on | off       (on by default)
+/printer scaffold item <id>      e.g. /printer scaffold item cobblestone
 Snow layers (even one layer) on or right next to the build are shovelled away first; snow up to half a block deep is walked over.
 /printer fix on | off        (on by default)
 /printer strict on | off     on (default): only place on faces it can actually see, like a player.

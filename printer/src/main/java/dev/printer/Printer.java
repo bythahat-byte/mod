@@ -131,6 +131,29 @@ public final class Printer implements ClientModInitializer {
 							ctx.getSource().sendFeedback(Text.literal("Printer won't hold shift").formatted(Formatting.YELLOW));
 							return 1;
 						})))
+				.then(literal("scaffold")
+						.then(literal("on").executes(ctx -> {
+							scaffold = true;
+							ctx.getSource().sendFeedback(Text.literal("Printer puts down a temporary block (" + scaffoldId
+									+ ") to place against when a block needs a face that isn't there, and breaks it after").formatted(Formatting.GREEN));
+							return 1;
+						}))
+						.then(literal("off").executes(ctx -> {
+							scaffold = false;
+							ctx.getSource().sendFeedback(Text.literal("Printer won't put down temporary blocks").formatted(Formatting.YELLOW));
+							return 1;
+						}))
+						.then(literal("item").then(argument("id", com.mojang.brigadier.arguments.StringArgumentType.greedyString()).executes(ctx -> {
+							String id = com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, "id").trim();
+							Identifier ident = Identifier.tryParse(id.contains(":") ? id : "minecraft:" + id);
+							if (ident == null || !(net.minecraft.registry.Registries.ITEM.get(ident) instanceof BlockItem)) {
+								ctx.getSource().sendError(Text.literal("Not a block item: " + id));
+								return 0;
+							}
+							scaffoldId = ident.toString();
+							ctx.getSource().sendFeedback(Text.literal("Temporary blocks: " + scaffoldId + " (dirt / cobblestone / netherrack if you run out)").formatted(Formatting.GREEN));
+							return 1;
+						}))))
 				.then(literal("sprint")
 						.then(literal("on").executes(ctx -> {
 							sprint = true;
@@ -161,6 +184,7 @@ public final class Printer implements ClientModInitializer {
 							breakCounts.clear();
 							badSides.clear();
 							misplaced.clear();
+			scaffoldTries.clear();
 							ctx.getSource().sendFeedback(Text.literal("Printer breaks wrong blocks (best axe / pickaxe / shovel you have) and places the right ones").formatted(Formatting.GREEN));
 							return 1;
 						}))
@@ -211,6 +235,7 @@ public final class Printer implements ClientModInitializer {
 			breakCounts.clear();
 			badSides.clear();
 			misplaced.clear();
+			scaffoldTries.clear();
 			placeFails.clear();
 			curLayer = Integer.MIN_VALUE;
 			layerScanTicks = 1000;
@@ -275,6 +300,10 @@ public final class Printer implements ClientModInitializer {
 			return;
 		}
 		budget = Math.min(budget + perSecond / 20.0, Math.max(2, perSecond / 20.0 + 1));
+		if (budget >= 1 && breakTemps(client, schem)) {
+			budget -= 1;
+			return;
+		}
 		if (budget >= 1 && fix && startBreak(client, schem)) {
 			budget -= 1;
 			return;
@@ -367,7 +396,35 @@ public final class Printer implements ClientModInitializer {
 				continue; // would place it inside yourself
 			}
 			Item item = miss.want().getBlock().asItem();
-			if (!hasItem(p, item) || !hasSupport(client, pos, miss.want())) {
+			if (!hasItem(p, item)) {
+				continue;
+			}
+			boolean supported = hasSupport(client, pos, miss.want());
+			if (scaffold && scaffoldTries.getOrDefault(pos, 0) < 3 && (!supported || !canPlaceRight(client, pos, miss.want()))) {
+				// nothing to click on that gives the right facing (or nothing at all): put a temporary block next to it
+				Item tempItem = scaffoldItem(p);
+				if (tempItem != null) {
+					Block tempBlock = ((BlockItem) tempItem).getBlock();
+					BlockPos n = scaffoldSpot(client, schem, pos, miss.want(), tempBlock);
+					if (n != null && escapes(client, schem, p.getBlockPos(), n)) {
+						if (++tries > 12) {
+							break;
+						}
+						if (!holdItem(client, tempItem)) {
+							return false;
+						}
+						Placement th = findPlacement(client, n, tempBlock.getDefaultState());
+						if (th != null) {
+							placeNow(client, th, n, tempBlock.getDefaultState());
+							temps.put(n, new Temp(tempBlock, pos, System.nanoTime()));
+							scaffoldTries.merge(pos, 1, Integer::sum);
+							lastPlacedAt = System.nanoTime();
+							return true;
+						}
+					}
+				}
+			}
+			if (!supported) {
 				continue;
 			}
 			if (++tries > 12) {
@@ -683,6 +740,156 @@ public final class Printer implements ClientModInitializer {
 
 	/** Sprint on long straight stretches of a walk. */
 	private static boolean sprint = true;
+
+	// ---------------------------------------------------------------- temporary blocks to place against
+
+	private static boolean scaffold = true;
+	private static String scaffoldId = "minecraft:dirt";
+	private static final String[] SCAFFOLD_SPARES = {"minecraft:dirt", "minecraft:cobblestone", "minecraft:netherrack",
+			"minecraft:cobbled_deepslate", "minecraft:coarse_dirt"};
+
+	/** A temporary block, the spot it was put down for, and when. */
+	private record Temp(Block block, BlockPos forPos, long at) {
+	}
+
+	private static final java.util.Map<BlockPos, Temp> temps = new java.util.HashMap<>();
+
+	/** How many temporary blocks were put down for each spot (at most 3, so it can't loop forever). */
+	private static final java.util.Map<BlockPos, Integer> scaffoldTries = new java.util.HashMap<>();
+
+	/** The temporary block item you have (the chosen one first), or null. */
+	private static Item scaffoldItem(ClientPlayerEntity p) {
+		java.util.List<String> ids = new java.util.ArrayList<>();
+		ids.add(scaffoldId);
+		ids.addAll(java.util.List.of(SCAFFOLD_SPARES));
+		for (String id : ids) {
+			Identifier ident = Identifier.tryParse(id);
+			if (ident == null) {
+				continue;
+			}
+			Item it = net.minecraft.registry.Registries.ITEM.get(ident);
+			if (it instanceof BlockItem && hasItem(p, it)) {
+				return it;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Where a temporary block would let {@code pos} be placed facing the right way (clicked from where you are
+	 * now): an empty spot next to it that the schematic leaves empty, that can itself be placed. Null if none.
+	 */
+	private static BlockPos scaffoldSpot(MinecraftClient client, World schem, BlockPos pos, BlockState want, Block temp) {
+		ClientPlayerEntity p = client.player;
+		Vec3d eye = p.getEyePos();
+		Block block = want.getBlock();
+		ItemStack stack = new ItemStack(block.asItem());
+		float oldYaw = p.getYaw(), oldPitch = p.getPitch();
+		var bad = badSides.get(pos);
+		BlockPos best = null;
+		double bestD = Double.MAX_VALUE;
+		try {
+			for (Direction d : Direction.values()) {
+				BlockPos n = pos.offset(d);
+				BlockState have = client.world.getBlockState(n);
+				if (!(have.isAir() || (have.isReplaceable() && have.getFluidState().isEmpty())) || !schem.getBlockState(n).isAir()) {
+					continue; // only where nothing is and nothing will be
+				}
+				if (p.getBoundingBox().intersects(new net.minecraft.util.math.Box(n)) || temps.containsKey(n)) {
+					continue;
+				}
+				Direction face = d.getOpposite(); // the temporary block's face touching our spot
+				if (bad != null && bad.contains(face)) {
+					continue;
+				}
+				Vec3d normal = new Vec3d(face.getOffsetX(), face.getOffsetY(), face.getOffsetZ());
+				Vec3d faceCenter = Vec3d.ofCenter(n).add(normal.multiply(0.5));
+				if (eye.subtract(faceCenter).dotProduct(normal) <= 0.05) {
+					continue; // you couldn't see that face afterwards
+				}
+				boolean works = false;
+				double[] grid = {0.5, 0.25, 0.75};
+				for (double u : grid) {
+					for (double v : grid) {
+						Vec3d pt = facePoint(n, face, u, v);
+						if (works || eye.distanceTo(pt) > range - 0.3) {
+							continue;
+						}
+						BlockHitResult ray = client.world.raycast(new net.minecraft.world.RaycastContext(eye, pt,
+								net.minecraft.world.RaycastContext.ShapeType.OUTLINE, net.minecraft.world.RaycastContext.FluidHandling.NONE, p));
+						if (ray.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK && ray.getPos().distanceTo(pt) > 0.05) {
+							continue; // something in the way
+						}
+						Vec3d to = pt.subtract(eye);
+						p.setYaw((float) Math.toDegrees(Math.atan2(-to.x, to.z)));
+						p.setPitch((float) -Math.toDegrees(Math.atan2(to.y, Math.sqrt(to.x * to.x + to.z * to.z))));
+						BlockState result = block.getPlacementState(new ItemPlacementContext(p, Hand.MAIN_HAND, stack, new BlockHitResult(pt, face, n, false)));
+						works = result != null && placementMatches(result, want);
+					}
+				}
+				p.setYaw(oldYaw);
+				p.setPitch(oldPitch);
+				if (!works || !hasSupport(client, n, temp.getDefaultState()) || findPlacement(client, n, temp.getDefaultState(), eye, true) == null) {
+					continue;
+				}
+				double dist = eye.squaredDistanceTo(Vec3d.ofCenter(n));
+				if (dist < bestD) {
+					bestD = dist;
+					best = n;
+				}
+			}
+		} catch (Throwable t) {
+			return null;
+		} finally {
+			p.setYaw(oldYaw);
+			p.setPitch(oldPitch);
+		}
+		return best;
+	}
+
+	/** Breaks a temporary block once the block it was for is in (or after 20 s). True if busy with that. */
+	private static boolean breakTemps(MinecraftClient client, World schem) {
+		if (temps.isEmpty()) {
+			return false;
+		}
+		ClientPlayerEntity p = client.player;
+		long now = System.nanoTime();
+		var it = temps.entrySet().iterator();
+		while (it.hasNext()) {
+			var e = it.next();
+			BlockPos n = e.getKey();
+			Temp t = e.getValue();
+			BlockState have = client.world.getBlockState(n);
+			if (have.getBlock() != t.block()) {
+				if (now - t.at() > 2_000_000_000L || have.isAir() && now - t.at() > 1_000_000_000L) {
+					it.remove(); // gone (or the server never placed it)
+				}
+				continue;
+			}
+			BlockState forHave = client.world.getBlockState(t.forPos());
+			BlockState forWant = schem.getBlockState(t.forPos());
+			boolean done = forHave.getBlock() == forWant.getBlock() && placementMatches(forHave, forWant);
+			if (!done && now - t.at() < 20_000_000_000L) {
+				continue;
+			}
+			Object[] face = visibleFace(client, n);
+			if (face == null) {
+				continue; // break it when you can see it
+			}
+			int tool = bestTool(p, have);
+			if (tool >= 0 && !holdSlot(client, tool)) {
+				return true;
+			}
+			breakPos = n;
+			breakAim = (Vec3d) face[0];
+			breakSide = (Direction) face[1];
+			breakTicks = 0;
+			breakStarted = false;
+			aimAt(p, breakAim);
+			return true;
+		}
+		return false;
+	}
 
 	// ---------------------------------------------------------------- bottom layer first
 
@@ -1574,7 +1781,12 @@ public final class Printer implements ClientModInitializer {
 	private static void tickBreak(MinecraftClient client, World schem) {
 		ClientPlayerEntity p = client.player;
 		BlockState have = client.world.getBlockState(breakPos);
-		if (!isWrong(have, schem.getBlockState(breakPos)) && !(isSnow(have) && !isSnow(schem.getBlockState(breakPos)))) {
+		Temp tmp = temps.get(breakPos);
+		boolean tempHere = tmp != null && have.getBlock() == tmp.block();
+		if (tmp != null && !tempHere) {
+			temps.remove(breakPos);
+		}
+		if (!tempHere && !isWrong(have, schem.getBlockState(breakPos)) && !(isSnow(have) && !isSnow(schem.getBlockState(breakPos)))) {
 			misplaced.remove(breakPos);
 			breakPos = null; // gone (or fixed): the placer puts the right one in
 			lastPlacedAt = System.nanoTime();
