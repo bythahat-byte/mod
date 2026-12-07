@@ -400,7 +400,7 @@ public final class Printer implements ClientModInitializer {
 				continue;
 			}
 			boolean supported = hasSupport(client, pos, miss.want());
-			if (scaffold && scaffoldTries.getOrDefault(pos, 0) < 3 && (!supported || !canPlaceRight(client, pos, miss.want()))) {
+			if (scaffold && scaffoldTries.getOrDefault(pos, 0) < 5 && (!supported || !canPlaceRight(client, pos, miss.want()))) {
 				// nothing to click on that gives the right facing (or nothing at all): put a temporary block next to it
 				Item tempItem = scaffoldItem(p);
 				if (tempItem != null) {
@@ -754,7 +754,7 @@ public final class Printer implements ClientModInitializer {
 
 	private static final java.util.Map<BlockPos, Temp> temps = new java.util.HashMap<>();
 
-	/** How many temporary blocks were put down for each spot (at most 3, so it can't loop forever). */
+	/** How many temporary blocks were put down for each spot (at most 5, so it can't loop forever). */
 	private static final java.util.Map<BlockPos, Integer> scaffoldTries = new java.util.HashMap<>();
 
 	/** The temporary block item you have (the chosen one first), or null. */
@@ -829,13 +829,28 @@ public final class Printer implements ClientModInitializer {
 				}
 				p.setYaw(oldYaw);
 				p.setPitch(oldPitch);
-				if (!works || !hasSupport(client, n, temp.getDefaultState()) || findPlacement(client, n, temp.getDefaultState(), eye, true) == null) {
+				if (!works) {
 					continue;
 				}
-				double dist = eye.squaredDistanceTo(Vec3d.ofCenter(n));
+				BlockPos put = n;
+				double extra = 0;
+				if (!hasSupport(client, n, temp.getDefaultState()) || findPlacement(client, n, temp.getDefaultState(), eye, true) == null) {
+					// nothing to hold the temporary block up: put a second one further out (e.g. 2 below a log
+					// standing up, down to the ground, or 2 above it, up to a ceiling) and this one on it next
+					BlockPos n2 = n.offset(d);
+					BlockState h2 = client.world.getBlockState(n2);
+					if (!(h2.isAir() || (h2.isReplaceable() && h2.getFluidState().isEmpty())) || !schem.getBlockState(n2).isAir()
+							|| p.getBoundingBox().intersects(new net.minecraft.util.math.Box(n2)) || temps.containsKey(n2)
+							|| !hasSupport(client, n2, temp.getDefaultState()) || findPlacement(client, n2, temp.getDefaultState(), eye, true) == null) {
+						continue;
+					}
+					put = n2;
+					extra = 4; // two blocks: only if one won't do
+				}
+				double dist = eye.squaredDistanceTo(Vec3d.ofCenter(n)) + extra;
 				if (dist < bestD) {
 					bestD = dist;
-					best = n;
+					best = put;
 				}
 			}
 		} catch (Throwable t) {
