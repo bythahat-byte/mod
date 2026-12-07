@@ -131,6 +131,17 @@ public final class Printer implements ClientModInitializer {
 							ctx.getSource().sendFeedback(Text.literal("Printer won't hold shift").formatted(Formatting.YELLOW));
 							return 1;
 						})))
+				.then(literal("sprint")
+						.then(literal("on").executes(ctx -> {
+							sprint = true;
+							ctx.getSource().sendFeedback(Text.literal("Printer sprints on long walks").formatted(Formatting.GREEN));
+							return 1;
+						}))
+						.then(literal("off").executes(ctx -> {
+							sprint = false;
+							ctx.getSource().sendFeedback(Text.literal("Printer won't sprint").formatted(Formatting.YELLOW));
+							return 1;
+						})))
 				.then(literal("walk")
 						.then(literal("on").executes(ctx -> {
 							walk = true;
@@ -642,7 +653,13 @@ public final class Printer implements ClientModInitializer {
 	private static void setWalkKeys(MinecraftClient client, boolean forward, boolean jump) {
 		client.options.forwardKey.setPressed(forward);
 		client.options.jumpKey.setPressed(jump);
+		if (!forward) {
+			client.options.sprintKey.setPressed(false);
+		}
 	}
+
+	/** Sprint on long straight stretches of a walk. */
+	private static boolean sprint = true;
 
 	// ---------------------------------------------------------------- bottom layer first
 
@@ -889,19 +906,29 @@ public final class Printer implements ClientModInitializer {
 			return;
 		}
 		escaping = false;
-		if (now - lastPlacedAt < 600_000_000L || breakPos != null) {
-			stopWalking(client); // still working here
+		boolean onTheWay = walkTarget != null && walkIdx < walkPath.size();
+		if (breakPos != null || (now - lastPlacedAt < 600_000_000L && !onTheWay)) {
+			stopWalking(client); // still working here (blocks within reach get placed while walking past them too)
 			reachSince = 0;
 			return;
 		}
-		if (walkTarget == null || ++walkScanTicks >= 40) {
+		if (onTheWay && stillWanted(client, schem, walkTarget, now)) {
+			walkScanTicks = 0; // keep going where we're going, without stopping to rethink
+		} else if (walkTarget == null || ++walkScanTicks >= 40 || !stillWanted(client, schem, walkTarget, now)) {
 			walkScanTicks = 0;
 			BlockPos old = walkTarget;
 			walkTarget = null;
 			walkTargetWant = null;
+			walkJobs.clear();
 			if (curLayer != Integer.MIN_VALUE) {
 				int dyLayer = curLayer - p.getBlockPos().getY();
-				for (Missing miss : findMissing(client, schem, 34, Math.max(0, -dyLayer), Math.max(0, dyLayer), dyLayer)) {
+				java.util.List<Missing> all = findMissing(client, schem, 34, Math.max(0, -dyLayer), Math.max(0, dyLayer), dyLayer);
+				for (Missing miss : all) {
+					if (miss.pos().getY() == curLayer && hasItem(p, miss.want().getBlock().asItem())) {
+						walkJobs.add(miss.pos());
+					}
+				}
+				for (Missing miss : all) {
 					if (miss.pos().getY() != curLayer) {
 						continue;
 					}
@@ -979,6 +1006,43 @@ public final class Printer implements ClientModInitializer {
 
 	private static BlockState walkTargetWant;
 	private static boolean escaping;
+	/** Missing blocks on this layer, to pick a stopping spot that reaches as many of them as possible. */
+	private static final java.util.List<BlockPos> walkJobs = new java.util.ArrayList<>();
+
+	/** The walk target still needs doing (not placed on the way, not rested). */
+	private static boolean stillWanted(MinecraftClient client, World schem, BlockPos target, long now) {
+		if (target == null) {
+			return false;
+		}
+		Long skip = skipUntil.get(target);
+		if (skip != null && skip > now) {
+			return false;
+		}
+		if (walkTargetWant == null) {
+			return wrongToFix(client, schem, target);
+		}
+		BlockState have = client.world.getBlockState(target);
+		return have != walkTargetWant && (have.isReplaceable() || isHalfSlabToDouble(have, walkTargetWant));
+	}
+
+	/** Walkable all the way along a straight line (checking the width of your body too). */
+	private static boolean lineClear(Grid g, double ax, double az, double bx, double bz, boolean escape) {
+		double dx = bx - ax, dz = bz - az;
+		double len = Math.sqrt(dx * dx + dz * dz);
+		int steps = Math.max(1, (int) Math.ceil(len / 0.2));
+		for (int s = 0; s <= steps; s++) {
+			double x = ax + dx * s / steps, z = az + dz * s / steps;
+			for (double ox = -0.32; ox <= 0.33; ox += 0.64) {
+				for (double oz = -0.32; oz <= 0.33; oz += 0.64) {
+					int i = (int) Math.floor(x + ox) - g.x0, k = (int) Math.floor(z + oz) - g.z0;
+					if (i < 0 || k < 0 || i >= g.size || k >= g.size || !walkOk(g, i * g.size + k, escape)) {
+						return false;
+					}
+				}
+			}
+		}
+		return true;
+	}
 
 	private static boolean canWorkFrom(MinecraftClient client, Vec3d eye, BlockPos target, BlockState want) {
 		return want != null ? canPlaceFrom(client, eye, target, want) : canHitFrom(client, eye, target);
@@ -991,6 +1055,18 @@ public final class Printer implements ClientModInitializer {
 			stopWalking(client);
 			return true;
 		}
+		// head for the furthest waypoint that can be reached in a straight line (smooth diagonals, no zigzag)
+		if (grid != null) {
+			while (walkIdx + 1 < walkPath.size()) {
+				Vec3d nx = walkPath.get(walkIdx + 1);
+				if (!lineClear(grid, p.getX(), p.getZ(), nx.x, nx.z, escaping)) {
+					break;
+				}
+				walkIdx++;
+				walkBest = Double.MAX_VALUE;
+				walkBestAt = now;
+			}
+		}
 		Vec3d wp = walkPath.get(walkIdx);
 		double dx = wp.x - p.getX(), dz = wp.z - p.getZ();
 		double d = Math.sqrt(dx * dx + dz * dz);
@@ -999,7 +1075,7 @@ public final class Printer implements ClientModInitializer {
 			walkBestAt = now;
 		}
 		boolean last = walkIdx == walkPath.size() - 1;
-		if (d < (last ? 0.25 : 0.45)) {
+		if (d < (last ? 0.25 : 0.6)) {
 			walkIdx++;
 			walkBest = Double.MAX_VALUE;
 			walkBestAt = now;
@@ -1021,6 +1097,11 @@ public final class Printer implements ClientModInitializer {
 		// ease off near the last spot so you don't slide past it (or off an edge)
 		boolean go = Math.abs(diff) < 60 && (!last || d > 0.7 || p.getVelocity().horizontalLength() < 0.06);
 		setWalkKeys(client, go, false);
+		double left = d;
+		for (int i = walkIdx + 1; i < walkPath.size(); i++) {
+			left += walkPath.get(i).distanceTo(walkPath.get(i - 1));
+		}
+		client.options.sprintKey.setPressed(sprint && go && Math.abs(diff) < 20 && left > 4 && (!last || d > 3));
 		return true;
 	}
 
@@ -1063,6 +1144,8 @@ public final class Printer implements ClientModInitializer {
 		q.add(new double[] {0, start});
 		int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
 		int goal = -1;
+		double firstGoalDist = -1, bestScore = -1e18;
+		int checked = 0;
 		while (!q.isEmpty()) {
 			double[] cur = q.poll();
 			int c = (int) cur[1];
@@ -1076,13 +1159,31 @@ public final class Printer implements ClientModInitializer {
 					break;
 				}
 			} else {
+				if (firstGoalDist >= 0 && (cur[0] > firstGoalDist + 4 || checked >= 40)) {
+					break; // looked far enough past the first spot that works
+				}
 				double ex = g.x0 + ci + 0.5, ez = g.z0 + ck + 0.5;
 				if (tc.squaredDistanceTo(ex, g.y + 1.62, ez) <= reach * reach
 						&& !new net.minecraft.util.math.Box(g.x0 + ci + 0.2, g.y, g.z0 + ck + 0.2, g.x0 + ci + 0.8, g.y + 1.8, g.z0 + ck + 0.8)
 								.intersects(new net.minecraft.util.math.Box(target))
 						&& canWorkFrom(client, new Vec3d(ex, g.y + 1.62, ez), target, want)) {
-					goal = c;
-					break;
+					if (firstGoalDist < 0) {
+						firstGoalDist = cur[0];
+					}
+					checked++;
+					// how many other missing blocks can be reached from here: stop where there's the most work
+					int covers = 0;
+					for (BlockPos j : walkJobs) {
+						double jx = j.getX() + 0.5 - ex, jy = j.getY() + 0.5 - (g.y + 1.62), jz = j.getZ() + 0.5 - ez;
+						if (jx * jx + jy * jy + jz * jz <= reach * reach) {
+							covers++;
+						}
+					}
+					double score = covers - cur[0] * 0.35;
+					if (score > bestScore) {
+						bestScore = score;
+						goal = c;
+					}
 				}
 			}
 			for (int[] d : dirs) {
@@ -1105,11 +1206,27 @@ public final class Printer implements ClientModInitializer {
 		if (goal < 0) {
 			return false;
 		}
-		java.util.ArrayDeque<Vec3d> rev = new java.util.ArrayDeque<>();
+		java.util.ArrayList<Vec3d> cells = new java.util.ArrayList<>();
 		for (int c = goal; c >= 0 && c != start; c = prev[c]) {
-			rev.addFirst(new Vec3d(g.x0 + c / size + 0.5, g.y, g.z0 + c % size + 0.5));
+			cells.add(0, new Vec3d(g.x0 + c / size + 0.5, g.y, g.z0 + c % size + 0.5));
 		}
-		walkPath.addAll(rev);
+		// straighten it: keep only the corners (each waypoint is the furthest one reachable in a straight line)
+		double cx = p.getX(), cz = p.getZ();
+		int i = 0;
+		while (i < cells.size()) {
+			int far = i;
+			for (int j = cells.size() - 1; j > i; j--) {
+				if (lineClear(g, cx, cz, cells.get(j).x, cells.get(j).z, escape)) {
+					far = j;
+					break;
+				}
+			}
+			Vec3d w = cells.get(far);
+			walkPath.add(w);
+			cx = w.x;
+			cz = w.z;
+			i = far + 1;
+		}
 		return true;
 	}
 
