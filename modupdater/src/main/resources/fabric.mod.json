@@ -1,0 +1,19 @@
+{
+	"schemaVersion": 1,
+	"id": "modupdater",
+	"version": "${version}",
+	"name": "Mod Updater",
+	"description": "Updates your mods from the GitHub download folder in game: a button on the title screen, a chat note when updates are out, and /modupdate.",
+	"authors": ["bythahat"],
+	"license": "MIT",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["dev.modupdater.ModUpdater"]
+	},
+	"depends": {
+		"fabricloader": ">=0.17.0",
+		"minecraft": "~1.21.11",
+		"java": ">=21",
+		"fabric-api": "*"
+	}
+}
