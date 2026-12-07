@@ -46,6 +46,9 @@ If that spot has nothing to hold the dirt up either, it stacks 2: e.g. for a log
 puts dirt 2 below (on the ground) and 1 below on top of it, or 2 above and 1 above under a ceiling. Dirt runs out → cobblestone, netherrack or cobbled deepslate.
 /printer scaffold on | off       (on by default)
 /printer scaffold item <id>      e.g. /printer scaffold item cobblestone
+Unreachable layers: if nothing left on the lowest layer can be reached from the level you're on (e.g.
+the floor below while you're standing on a wall), that layer is left for 30 s and the layers above are
+built meanwhile; it's tried again after that (or when you go down to it).
 Snow layers (even one layer) on or right next to the build are shovelled away first; snow up to half a block deep is walked over.
 /printer fix on | off        (on by default)
 /printer strict on | off     on (default): only place on faces it can actually see, like a player.

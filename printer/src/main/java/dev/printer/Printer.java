@@ -232,6 +232,7 @@ public final class Printer implements ClientModInitializer {
 			walkPath.clear();
 		} else {
 			skipUntil.clear();
+			layerSkip.clear();
 			breakCounts.clear();
 			badSides.clear();
 			misplaced.clear();
@@ -504,6 +505,7 @@ public final class Printer implements ClientModInitializer {
 		p.setPitch(pitch);
 		client.getNetworkHandler().sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(yaw, pitch, ground, p.horizontalCollision));
 		placed.put(pos, new Placed(want.getBlock(), want, how.hit.getSide(), System.nanoTime()));
+		layerFails = 0;
 	}
 
 	/** After 0.6 s: did the server keep it? Spots it refuses twice are rested for 30 s. */
@@ -915,6 +917,24 @@ public final class Printer implements ClientModInitializer {
 	/** Scan progress: one Y layer per tick, so a big area never freezes the game. */
 	private static int scanY = Integer.MIN_VALUE, scanHi;
 
+	/** Layers with work that can't be reached from where you are (e.g. the floor below while you're on a wall): Y -> until. */
+	private static final java.util.Map<Integer, Long> layerSkip = new java.util.HashMap<>();
+	private static int layerFails, layerFailsY = Integer.MIN_VALUE;
+
+	/** Leaves layer {@code y} for 30 s and builds the next layer that has reachable work. */
+	private static void skipLayer(MinecraftClient client, int y, long now) {
+		layerSkip.put(y, now + 30_000_000_000L);
+		layerFails = 0;
+		curLayer = Integer.MIN_VALUE;
+		scanY = Integer.MIN_VALUE;
+		layerScanTicks = 1000; // rescan right away
+		walkTarget = null;
+		walkPath.clear();
+		stopWalking(client);
+		client.player.sendMessage(Text.literal("Printer: can't get to anything on layer Y " + y + " from here, doing the layers above for now")
+				.formatted(Formatting.YELLOW), true);
+	}
+
 	private static void updateCurLayer(MinecraftClient client, World schem) {
 		ClientPlayerEntity p = client.player;
 		BlockPos feet = p.getBlockPos();
@@ -933,6 +953,11 @@ public final class Printer implements ClientModInitializer {
 			return;
 		}
 		long now = System.nanoTime();
+		Long layerRest = layerSkip.get(y);
+		if (layerRest != null && layerRest > now) {
+			scanY++; // nothing there can be reached from where you are: the layers above go on meanwhile
+			return;
+		}
 		BlockPos.Mutable m = new BlockPos.Mutable();
 		for (int dx = -40; dx <= 40; dx++) {
 			for (int dz = -40; dz <= 40; dz++) {
@@ -1196,10 +1221,14 @@ public final class Printer implements ClientModInitializer {
 					break;
 				}
 				if (walkTarget == null && fix) {
-					BlockPos wrong = nearestWrong(client, schem, 34, now);
-					if (wrong != null && wrong.getY() == curLayer) {
+					BlockPos wrong = nearestWrong(client, schem, 34, now, curLayer);
+					if (wrong != null) {
 						walkTarget = wrong;
 					}
+				}
+				if (walkTarget == null) {
+					skipLayer(client, curLayer, now);
+					return;
 				}
 			}
 			if (walkTarget == null) {
@@ -1373,6 +1402,15 @@ public final class Printer implements ClientModInitializer {
 	private static void giveUpTarget(MinecraftClient client, long now) {
 		if (walkTarget != null) {
 			skipUntil.put(walkTarget, now + 30_000_000_000L); // can't get there / place it: try others for a while
+			int y = walkTarget.getY();
+			if (y != layerFailsY) {
+				layerFailsY = y;
+				layerFails = 0;
+			}
+			if (y == curLayer && ++layerFails >= 3) {
+				skipLayer(client, y, now); // three in a row on this layer: none of it can be reached from here
+				return;
+			}
 		}
 		walkTarget = null;
 		walkPath.clear();
@@ -1649,7 +1687,7 @@ public final class Printer implements ClientModInitializer {
 		return false;
 	}
 
-	private static BlockPos nearestWrong(MinecraftClient client, World schem, int radius, long now) {
+	private static BlockPos nearestWrong(MinecraftClient client, World schem, int radius, long now, int onlyY) {
 		BlockPos feet = client.player.getBlockPos();
 		BlockPos best = null;
 		double bd = Double.MAX_VALUE;
@@ -1657,7 +1695,14 @@ public final class Printer implements ClientModInitializer {
 		for (int dx = -radius; dx <= radius; dx++) {
 			for (int dz = -radius; dz <= radius; dz++) {
 				for (int dy = -2; dy <= 4; dy++) {
-					m.set(feet.getX() + dx, feet.getY() + dy, feet.getZ() + dz);
+					if (onlyY != Integer.MIN_VALUE) {
+						if (dy != 0) {
+							continue;
+						}
+						m.set(feet.getX() + dx, onlyY, feet.getZ() + dz);
+					} else {
+						m.set(feet.getX() + dx, feet.getY() + dy, feet.getZ() + dz);
+					}
 					double d = dx * dx + dz * dz + dy * dy;
 					if (d >= bd || !wrongToFix(client, schem, m)) {
 						continue;
