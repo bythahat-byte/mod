@@ -1261,6 +1261,28 @@ public final class Printer implements ClientModInitializer {
 	private static final java.util.Map<BlockPos, Integer> breakCounts = new java.util.HashMap<>();
 
 	/** A block is there, but not the one (or not facing the way) the schematic wants. */
+	/**
+	 * Any snow (even one layer) on or next to the build: it hides the faces blocks get placed against, so it's
+	 * shovelled away, also where the schematic wants air.
+	 */
+	private static boolean snowToClear(MinecraftClient client, World schem, BlockPos pos) {
+		BlockState have = client.world.getBlockState(pos);
+		if (!isSnow(have) || isSnow(schem.getBlockState(pos)) || breakCounts.getOrDefault(pos, 0) >= 3) {
+			return false;
+		}
+		if (curLayer != Integer.MIN_VALUE && Math.abs(pos.getY() - curLayer) > 1) {
+			return false;
+		}
+		BlockPos[] near = {pos, pos.down(), pos.up(), pos.north(), pos.south(), pos.east(), pos.west(), pos.down().north(), pos.down().south(), pos.down().east(), pos.down().west()};
+		for (BlockPos n : near) {
+			BlockState w = schem.getBlockState(n);
+			if (!w.isAir() && !isSnow(w) && inLayers(n)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/** Snow layers on the ground. */
 	private static boolean isSnow(BlockState s) {
 		return s.getBlock() instanceof net.minecraft.block.SnowBlock;
@@ -1398,7 +1420,11 @@ public final class Printer implements ClientModInitializer {
 			for (int dx = -r; dx <= r; dx++) {
 				for (int dz = -r; dz <= r; dz++) {
 					m.set(center.getX() + dx, center.getY() + dy, center.getZ() + dz);
-					if (m.getY() != curLayer || eye.squaredDistanceTo(Vec3d.ofCenter(m)) > range * range || !wrongToFix(client, schem, m)) {
+					if (eye.squaredDistanceTo(Vec3d.ofCenter(m)) > range * range) {
+						continue;
+					}
+					boolean wrongHere = m.getY() == curLayer && wrongToFix(client, schem, m);
+					if (!wrongHere && !snowToClear(client, schem, m)) {
 						continue;
 					}
 					Long skip = skipUntil.get(m);
@@ -1439,7 +1465,7 @@ public final class Printer implements ClientModInitializer {
 	private static void tickBreak(MinecraftClient client, World schem) {
 		ClientPlayerEntity p = client.player;
 		BlockState have = client.world.getBlockState(breakPos);
-		if (!isWrong(have, schem.getBlockState(breakPos))) {
+		if (!isWrong(have, schem.getBlockState(breakPos)) && !(isSnow(have) && !isSnow(schem.getBlockState(breakPos)))) {
 			breakPos = null; // gone (or fixed): the placer puts the right one in
 			lastPlacedAt = System.nanoTime();
 			return;

@@ -28,7 +28,7 @@ the ground (about 3 blocks above your feet), so for tall walls, stand on the wal
 Fixing mistakes: blocks that don't match the schematic (wrong block, or facing the wrong way) are broken
 with the best tool in your inventory (axe, pickaxe, shovel, ...) and the right block is placed instead.
 It never breaks anything where the schematic wants air. Each spot is tried at most 3 times.
-Snow layers where a block goes are shovelled away first; snow up to half a block deep is walked over.
+Snow layers (even one layer) on or right next to the build are shovelled away first; snow up to half a block deep is walked over.
 /printer fix on | off        (on by default)
 /printer strict on | off     on (default): only place on faces it can actually see, like a player.
                              off: also use "blind" placements, for servers without anti-cheat.
