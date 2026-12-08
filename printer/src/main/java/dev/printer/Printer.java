@@ -131,6 +131,7 @@ public final class Printer implements ClientModInitializer {
 							ctx.getSource().sendFeedback(Text.literal("Printer won't hold shift").formatted(Formatting.YELLOW));
 							return 1;
 						})))
+				.then(literal("why").executes(ctx -> why(ctx.getSource())))
 				.then(literal("lean")
 						.then(literal("on").executes(ctx -> {
 							lean = true;
@@ -1034,6 +1035,96 @@ public final class Printer implements ClientModInitializer {
 	private static final java.util.Map<Integer, Long> layerSkip = new java.util.HashMap<>();
 	private static int layerFails, layerFailsY = Integer.MIN_VALUE;
 
+	/** Blocks the build still needs nearby that aren't in your inventory, e.g. "dark oak slab (12), spruce log (3)"; null if none. */
+	private static String missingItems(MinecraftClient client, World schem) {
+		java.util.Map<Item, Integer> need = new java.util.LinkedHashMap<>();
+		for (Missing miss : findMissing(client, schem, 34, 8, 10)) {
+			Item it = miss.want().getBlock().asItem();
+			if (!hasItem(client.player, it)) {
+				need.merge(it, 1, Integer::sum);
+			}
+		}
+		if (need.isEmpty()) {
+			return null;
+		}
+		StringBuilder sb = new StringBuilder();
+		for (var e : need.entrySet()) {
+			if (sb.length() > 0) {
+				sb.append(", ");
+			}
+			sb.append(e.getKey().getName().getString()).append(" (").append(e.getValue()).append(")");
+		}
+		return sb.toString();
+	}
+
+	/** /printer why: what the printer thinks about the nearest block it still has to place (and the nearest wrong one). */
+	private static int why(net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource src) {
+		MinecraftClient client = MinecraftClient.getInstance();
+		ClientPlayerEntity p = client.player;
+		World schem = schematicWorld();
+		if (p == null || schem == null) {
+			src.sendFeedback(Text.literal("Printer: no schematic loaded").formatted(Formatting.RED));
+			return 0;
+		}
+		long now = System.nanoTime();
+		StringBuilder layers = new StringBuilder();
+		for (var e : layerSkip.entrySet()) {
+			if (e.getValue() > now) {
+				layers.append(" Y").append(e.getKey());
+			}
+		}
+		src.sendFeedback(Text.literal("Printer: " + (enabled ? "on" : "off") + ", walk " + (walk ? "on" : "off")
+				+ ", layer " + (curLayer == Integer.MIN_VALUE ? "none" : "Y" + curLayer)
+				+ (layerMin != Integer.MIN_VALUE || layerMax != Integer.MAX_VALUE ? " (only Y " + (layerMin == Integer.MIN_VALUE ? "..." : layerMin) + " to " + (layerMax == Integer.MAX_VALUE ? "..." : layerMax) + ")" : "")
+				+ (layers.length() > 0 ? ", resting:" + layers : "")
+				+ (walkTarget != null ? ", walking to " + walkTarget.toShortString() : "")).formatted(Formatting.AQUA));
+		java.util.List<Missing> all = findMissing(client, schem, 34, 8, 10);
+		if (all.isEmpty()) {
+			src.sendFeedback(Text.literal("Nothing missing within 34 blocks (in the layers it builds)").formatted(Formatting.GREEN));
+		}
+		all.sort(java.util.Comparator.comparingDouble(Missing::dist));
+		int shown = 0;
+		for (Missing miss : all) {
+			if (shown++ >= 2) {
+				break;
+			}
+			BlockPos pos = miss.pos();
+			BlockState want = miss.want();
+			Item it = want.getBlock().asItem();
+			Long rest = skipUntil.get(pos);
+			boolean item = hasItem(p, it), support = hasSupport(client, pos, want), right = canPlaceRight(client, pos, want);
+			Placement how = item ? findPlacement(client, pos, want, p.getEyePos(), true) : null;
+			BlockPos cell = p.getBlockPos();
+			Vec3d edge = item ? edgeSpot(client, cell.getX(), cell.getZ(), cell.getY(), pos, want) : null;
+			StringBuilder props = new StringBuilder();
+			for (Property<?> prop : want.getProperties()) {
+				if (PLACEMENT_PROPS.contains(prop.getName())) {
+					props.append(" ").append(prop.getName()).append("=").append(want.get(prop));
+				}
+			}
+			src.sendFeedback(Text.literal("Missing at " + pos.toShortString() + " (" + String.format("%.1f", miss.dist()) + " away): "
+					+ it.getName().getString() + props).formatted(Formatting.WHITE));
+			src.sendFeedback(Text.literal("  in inventory: " + yn(item) + "  something to place on: " + yn(support)
+					+ "  a face that gives that facing: " + yn(right)
+					+ (rest != null && rest > now ? "  resting " + (rest - now) / 1_000_000_000L + " s" : "")
+					+ (badSides.containsKey(pos) ? "  bad faces " + badSides.get(pos) : "")).formatted(Formatting.GRAY));
+			src.sendFeedback(Text.literal("  from where you stand: " + (how != null ? "can place it (clicking " + how.hit.getSide() + " face)"
+					: edge != null ? "can place it by leaning over the edge" : "can't place it the right way")
+					+ (curLayer != Integer.MIN_VALUE && pos.getY() != curLayer ? "  (not the layer being built)" : "")).formatted(Formatting.GRAY));
+		}
+		BlockPos wrong = nearestWrong(client, schem, 34, now, Integer.MIN_VALUE);
+		if (wrong != null) {
+			src.sendFeedback(Text.literal("Wrong block at " + wrong.toShortString() + ": " + client.world.getBlockState(wrong).getBlock().getName().getString()
+					+ " should be " + schem.getBlockState(wrong).getBlock().getName().getString()
+					+ " (broken " + breakCounts.getOrDefault(wrong, 0) + " times)").formatted(Formatting.WHITE));
+		}
+		return 1;
+	}
+
+	private static String yn(boolean b) {
+		return b ? "yes" : "NO";
+	}
+
 	/** Leaves layer {@code y} for 30 s and builds the next layer that has reachable work. */
 	private static void skipLayer(MinecraftClient client, int y, long now) {
 		layerSkip.put(y, now + 30_000_000_000L);
@@ -1320,6 +1411,11 @@ public final class Printer implements ClientModInitializer {
 					}
 				}
 				if (walkTarget == null) {
+					String need = missingItems(client, schem);
+					if (need != null && now - lastMessageAt > 10_000_000_000L) {
+						lastMessageAt = now;
+						p.sendMessage(Text.literal("Printer: you're out of " + need).formatted(Formatting.YELLOW), false);
+					}
 					skipLayer(client, curLayer, now);
 					return;
 				}
@@ -1329,6 +1425,11 @@ public final class Printer implements ClientModInitializer {
 				walkPath.clear();
 				if (now - lastMessageAt > 10_000_000_000L) {
 					lastMessageAt = now;
+					String need = missingItems(client, schem);
+					if (need != null) {
+						p.sendMessage(Text.literal("Printer: you're out of " + need).formatted(Formatting.YELLOW), false);
+						return;
+					}
 					p.sendMessage(Text.literal("Printer: nothing left I can reach from here (done, out of blocks, or too high)")
 							.formatted(Formatting.YELLOW), true);
 				}
@@ -1765,15 +1866,21 @@ public final class Printer implements ClientModInitializer {
 				if (bad != null && bad.contains(face)) {
 					continue;
 				}
-				Vec3d hitVec = Vec3d.ofCenter(neighbor).add(face.getOffsetX() * 0.5, face.getOffsetY() * 0.5, face.getOffsetZ() * 0.5);
-				BlockHitResult hit = new BlockHitResult(hitVec, face, neighbor, false);
-				for (float yaw : new float[] {0, 90, 180, -90}) {
-					for (float pitch : new float[] {0, 60, -60}) {
-						p.setYaw(yaw);
-						p.setPitch(pitch);
-						BlockState result = block.getPlacementState(new ItemPlacementContext(p, Hand.MAIN_HAND, stack, hit));
-						if (result != null && placementMatches(result, want)) {
-							return true;
+				// the upper or lower half of a side face matters for top slabs, upside-down stairs, top trapdoors
+				for (double yo : face.getAxis() == Direction.Axis.Y ? new double[] {0.5} : new double[] {0.5, 0.8, 0.2}) {
+					Vec3d hitVec = Vec3d.ofCenter(neighbor).add(face.getOffsetX() * 0.5, face.getOffsetY() * 0.5, face.getOffsetZ() * 0.5);
+					if (face.getAxis() != Direction.Axis.Y) {
+						hitVec = new Vec3d(hitVec.x, neighbor.getY() + yo, hitVec.z);
+					}
+					BlockHitResult hit = new BlockHitResult(hitVec, face, neighbor, false);
+					for (float yaw : new float[] {0, 90, 180, -90}) {
+						for (float pitch : new float[] {0, 60, -60}) {
+							p.setYaw(yaw);
+							p.setPitch(pitch);
+							BlockState result = block.getPlacementState(new ItemPlacementContext(p, Hand.MAIN_HAND, stack, hit));
+							if (result != null && placementMatches(result, want)) {
+								return true;
+							}
 						}
 					}
 				}
