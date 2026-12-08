@@ -131,6 +131,18 @@ public final class Printer implements ClientModInitializer {
 							ctx.getSource().sendFeedback(Text.literal("Printer won't hold shift").formatted(Formatting.YELLOW));
 							return 1;
 						})))
+				.then(literal("lean")
+						.then(literal("on").executes(ctx -> {
+							lean = true;
+							ctx.getSource().sendFeedback(Text.literal("Printer sneaks to edges to reach faces it can't see from the middle of a block").formatted(Formatting.GREEN));
+							return 1;
+						}))
+						.then(literal("off").executes(ctx -> {
+							lean = false;
+							edgePos = null;
+							ctx.getSource().sendFeedback(Text.literal("Printer won't lean over edges").formatted(Formatting.YELLOW));
+							return 1;
+						})))
 				.then(literal("scaffold")
 						.then(literal("on").executes(ctx -> {
 							scaffold = true;
@@ -390,6 +402,7 @@ public final class Printer implements ClientModInitializer {
 	private static boolean placeOne(MinecraftClient client, World schem) {
 		ClientPlayerEntity p = client.player;
 		int tries = 0;
+		edgeCand = null;
 		for (Missing miss : findMissing(client, schem, range, (int) Math.ceil(range) + 2, (int) Math.ceil(range) + 2)) {
 			BlockPos pos = miss.pos();
 			if (curLayer != Integer.MIN_VALUE && pos.getY() != curLayer) {
@@ -444,16 +457,10 @@ public final class Printer implements ClientModInitializer {
 			if (how == null) {
 				// the face that gives the right facing can't be seen from here (e.g. the end of the log you're
 				// standing on, for the next log of a beam): sneak to the edge, lean over and click it from there
-				if (edgePos == null && p.isOnGround()) {
-					BlockPos cell = p.getBlockPos();
-					Vec3d at = edgeSpot(client, cell.getX(), cell.getZ(), cell.getY(), pos, miss.want());
-					if (at != null) {
-						edgePos = pos;
-						edgeWant = miss.want();
-						edgePt = at;
-						edgeUntil = System.nanoTime() + 4_000_000_000L;
-						return false;
-					}
+				// (only once nothing else can be placed from here, and you're not walking somewhere)
+				if (lean && edgeCand == null && edgePos == null) {
+					edgeCand = pos;
+					edgeCandWant = miss.want();
 				}
 				continue;
 			}
@@ -473,12 +480,26 @@ public final class Printer implements ClientModInitializer {
 			lastPlacedAt = System.nanoTime();
 			return true;
 		}
+		if (edgeCand != null && p.isOnGround() && walkIdx >= walkPath.size() && p.getVelocity().horizontalLength() < 0.08
+				&& System.nanoTime() - lastPlacedAt > 400_000_000L) {
+			BlockPos cell = p.getBlockPos();
+			Vec3d at = edgeSpot(client, cell.getX(), cell.getZ(), cell.getY(), edgeCand, edgeCandWant);
+			if (at != null) {
+				edgePos = edgeCand;
+				edgeWant = edgeCandWant;
+				edgePt = at;
+				edgeUntil = System.nanoTime() + 4_000_000_000L;
+			}
+		}
+		edgeCand = null;
 		return false;
 	}
 
 	/** Leaning over an edge to place a block: the block, and where to stand (sneaking). */
-	private static BlockPos edgePos;
-	private static BlockState edgeWant;
+	private static BlockPos edgePos, edgeCand;
+	private static BlockState edgeWant, edgeCandWant;
+	/** Lean over edges (sneaking) to reach faces you can't see from the middle of a block. */
+	private static boolean lean = true;
 	private static Vec3d edgePt;
 	private static long edgeUntil;
 
@@ -526,7 +547,7 @@ public final class Printer implements ClientModInitializer {
 			return;
 		}
 		client.options.sneakKey.setPressed(true); // sneaking: you can't walk off the edge
-		sneakHold = 10;
+		sneakHold = 3;
 		double dx = edgePt.x - p.getX(), dz = edgePt.z - p.getZ();
 		double d = Math.sqrt(dx * dx + dz * dz);
 		if (p.isSneaking() && holdItem(client, edgeWant.getBlock().asItem())) {
