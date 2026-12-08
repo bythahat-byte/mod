@@ -310,10 +310,6 @@ public final class Printer implements ClientModInitializer {
 			return;
 		}
 		updateCurLayer(client, schem);
-		if (walk && trappedInside(client, schem)) {
-			walkTick(client, schem); // get out from inside the walls before placing anything
-			return;
-		}
 		if (edgePos != null && !walk) {
 			edgePos = null; // walking was turned off: stay put
 			stopWalking(client);
@@ -1274,26 +1270,6 @@ public final class Printer implements ClientModInitializer {
 		long now = System.nanoTime();
 		Grid g = currentGrid(client, schem);
 		int here = g.index(p.getBlockPos());
-		if (here >= 0 && !g.out[here] && hasOutside(g)) {
-			// inside walls of this layer: get out first, before they close in
-			if (!escaping || walkIdx >= walkPath.size()) {
-				escaping = true;
-				walkTarget = null;
-				walkBestAt = now;
-				walkBest = Double.MAX_VALUE;
-				if (!makePath(client, schem, null, null)) {
-					stopWalking(client);
-					if (now - lastMessageAt > 10_000_000_000L) {
-						lastMessageAt = now;
-						p.sendMessage(Text.literal("Printer: I'm boxed in by the build. Let me out (or break a block) and I'll carry on.")
-								.formatted(Formatting.RED), false);
-					}
-					return;
-				}
-			}
-			followPath(client, now);
-			return;
-		}
 		escaping = false;
 		boolean onTheWay = walkTarget != null && walkIdx < walkPath.size();
 		if (breakPos != null || (now - lastPlacedAt < 600_000_000L && !onTheWay)) {
@@ -1670,6 +1646,9 @@ public final class Printer implements ClientModInitializer {
 	 * this layer count as built already, so placing one of them can't close you in from out there).
 	 */
 	private static boolean escapes(MinecraftClient client, World schem, BlockPos feet, BlockPos pos) {
+		if (true) {
+			return true; // boxed-in check removed: place everything, wherever you stand
+		}
 		if (!walk || pos.getY() < feet.getY() - 1 || pos.getY() > feet.getY() + 1) {
 			return true;
 		}
@@ -1680,7 +1659,7 @@ public final class Printer implements ClientModInitializer {
 
 	/** Normally only spots outside the build where nothing is going; when getting out, anywhere with room and floor. */
 	private static boolean walkOk(Grid g, int idx, boolean escape) {
-		return escape ? g.clear[idx] : g.stand[idx] && g.out[idx];
+		return escape ? g.clear[idx] : g.stand[idx]; // inside the walls too
 	}
 
 	// ---------------------------------------------------------------- fixing mistakes: break wrong blocks
