@@ -13,7 +13,7 @@ Places the blocks of the schematic you've loaded and placed in **Litematica**, a
 /printer sprint on   sprint on long straight walks (off = always walk)
 /printer speed 12       blocks per second, up to 60 (lower it if the server complains)
 /printer range 4.5      how far it reaches
-/printer slot 9         hotbar slot items from the inventory are swapped into
+/printer slot 9         preferred hotbar slot for items from the inventory (an empty slot, or one holding something the build doesn't need here, is used first, so blocks used in turn all stay in the hotbar)
 /printer layers 64 70   only build Y 64 to 70 (one number = one layer, "here" = your feet, "all" = everything)
 /printer layers 76 100 step 2   build in batches: Y 76-77, then 78-79 once those are finished, ... up to 100, then turn off
 /printer layers next | back     move the current layer range up or down by its own height

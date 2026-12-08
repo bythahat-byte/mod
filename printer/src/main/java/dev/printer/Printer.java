@@ -230,7 +230,7 @@ public final class Printer implements ClientModInitializer {
 				})))
 				.then(literal("slot").then(argument("hotbarSlot", IntegerArgumentType.integer(1, 9)).executes(ctx -> {
 					swapSlot = IntegerArgumentType.getInteger(ctx, "hotbarSlot") - 1;
-					ctx.getSource().sendFeedback(Text.literal("Items from the inventory go into hotbar slot " + (swapSlot + 1)).formatted(Formatting.GREEN));
+					ctx.getSource().sendFeedback(Text.literal("Items from the inventory go into an empty hotbar slot, else one not needed here (slot " + (swapSlot + 1) + " first)").formatted(Formatting.GREEN));
 					return 1;
 				})))));
 	}
@@ -406,7 +406,12 @@ public final class Printer implements ClientModInitializer {
 		ClientPlayerEntity p = client.player;
 		int tries = 0;
 		edgeCand = null;
-		for (Missing miss : findMissing(client, schem, range, (int) Math.ceil(range) + 2, (int) Math.ceil(range) + 2)) {
+		java.util.List<Missing> nearby = findMissing(client, schem, range, (int) Math.ceil(range) + 2, (int) Math.ceil(range) + 2);
+		neededItems.clear();
+		for (Missing miss : nearby) {
+			neededItems.add(miss.want().getBlock().asItem());
+		}
+		for (Missing miss : nearby) {
 			BlockPos pos = miss.pos();
 			if (curLayer != Integer.MIN_VALUE && pos.getY() != curLayer) {
 				continue; // bottom layer first
@@ -2125,11 +2130,48 @@ public final class Printer implements ClientModInitializer {
 			}
 			return true;
 		}
+		int to = hotbarSlotFor(p);
 		client.setScreen(new InventoryScreen(p));
-		client.interactionManager.clickSlot(p.playerScreenHandler.syncId, i, swapSlot, SlotActionType.SWAP, p);
+		client.interactionManager.clickSlot(p.playerScreenHandler.syncId, i, to, SlotActionType.SWAP, p);
 		closeInventoryIn = 2;
-		KeyBinding.onKeyPressed(InputUtil.fromTranslationKey(client.options.hotbarKeys[swapSlot].getBoundKeyTranslationKey()));
+		slotUsedAt[to] = System.nanoTime();
+		KeyBinding.onKeyPressed(InputUtil.fromTranslationKey(client.options.hotbarKeys[to].getBoundKeyTranslationKey()));
 		return false;
+	}
+
+	/** Blocks the build needs around you right now: kept in the hotbar rather than swapped out. */
+	private static final java.util.Set<Item> neededItems = new java.util.HashSet<>();
+	/** When each hotbar slot was last used by the printer. */
+	private static final long[] slotUsedAt = new long[9];
+
+	/**
+	 * The hotbar slot to bring an item from the inventory into: an empty one, else one holding something the
+	 * build doesn't need here (used longest ago), else the one used longest ago. So two blocks used in turn
+	 * both stay in the hotbar instead of being swapped back and forth through one slot.
+	 */
+	private static int hotbarSlotFor(ClientPlayerEntity p) {
+		var inv = p.getInventory();
+		for (int i = 0; i < 9; i++) {
+			if (inv.getStack(i).isEmpty()) {
+				return i;
+			}
+		}
+		int best = -1;
+		long bestAt = Long.MAX_VALUE;
+		for (int pass = 0; pass < 2 && best < 0; pass++) {
+			for (int k = 0; k < 9; k++) {
+				int i = (swapSlot + k) % 9; // your chosen slot first when it's a tie
+				ItemStack st = inv.getStack(i);
+				if (pass == 0 && (neededItems.contains(st.getItem()) || st.isDamageable())) {
+					continue; // a block needed here, or a tool: keep it
+				}
+				if (slotUsedAt[i] < bestAt) {
+					bestAt = slotUsedAt[i];
+					best = i;
+				}
+			}
+		}
+		return best < 0 ? swapSlot : best;
 	}
 
 	/** Finds a wrong block in reach, gets the right tool out and turns to it. True if busy with that. */
@@ -2245,16 +2287,19 @@ public final class Printer implements ClientModInitializer {
 				if (inv.getSelectedSlot() != i) {
 					inv.setSelectedSlot(i); // the click below sends the new slot to the server first
 				}
+				slotUsedAt[i] = System.nanoTime();
 				return true;
 			}
 		}
 		for (int i = 9; i < 36; i++) {
 			if (inv.getStack(i).isOf(item)) {
 				// servers can ignore inventory clicks while it's closed: open it for a moment
+				int to = hotbarSlotFor(p);
 				client.setScreen(new InventoryScreen(p));
-				client.interactionManager.clickSlot(p.playerScreenHandler.syncId, i, swapSlot, SlotActionType.SWAP, p);
+				client.interactionManager.clickSlot(p.playerScreenHandler.syncId, i, to, SlotActionType.SWAP, p);
 				closeInventoryIn = 2;
-				KeyBinding.onKeyPressed(InputUtil.fromTranslationKey(client.options.hotbarKeys[swapSlot].getBoundKeyTranslationKey()));
+				slotUsedAt[to] = System.nanoTime();
+				KeyBinding.onKeyPressed(InputUtil.fromTranslationKey(client.options.hotbarKeys[to].getBoundKeyTranslationKey()));
 				return false;
 			}
 		}
