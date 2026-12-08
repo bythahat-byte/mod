@@ -1111,6 +1111,11 @@ public final class Printer implements ClientModInitializer {
 			src.sendFeedback(Text.literal("  from where you stand: " + (how != null ? "can place it (clicking " + how.hit.getSide() + " face)"
 					: edge != null ? "can place it by leaning over the edge" : "can't place it the right way")
 					+ (curLayer != Integer.MIN_VALUE && pos.getY() != curLayer ? "  (not the layer being built)" : "")).formatted(Formatting.GRAY));
+			if (how == null && item) {
+				for (String line : faceReport(client, pos, want, p.getEyePos())) {
+					src.sendFeedback(Text.literal("   " + line).formatted(Formatting.DARK_GRAY));
+				}
+			}
 		}
 		BlockPos wrong = nearestWrong(client, schem, 34, now, Integer.MIN_VALUE);
 		if (wrong != null) {
@@ -1119,6 +1124,70 @@ public final class Printer implements ClientModInitializer {
 					+ " (broken " + breakCounts.getOrDefault(wrong, 0) + " times)").formatted(Formatting.WHITE));
 		}
 		return 1;
+	}
+
+	/** For each block next to {@code pos}: does clicking it give the right facing, and can you see that face from {@code eye}? */
+	private static java.util.List<String> faceReport(MinecraftClient client, BlockPos pos, BlockState want, Vec3d eye) {
+		java.util.List<String> out = new java.util.ArrayList<>();
+		ClientPlayerEntity p = client.player;
+		ItemStack stack = new ItemStack(want.getBlock().asItem());
+		float oldYaw = p.getYaw(), oldPitch = p.getPitch();
+		try {
+			for (Direction d : Direction.values()) {
+				BlockPos nb = pos.offset(d);
+				BlockState ns = client.world.getBlockState(nb);
+				if (ns.isReplaceable() || ns.isAir()) {
+					continue;
+				}
+				Direction face = d.getOpposite();
+				Vec3d normal = new Vec3d(face.getOffsetX(), face.getOffsetY(), face.getOffsetZ());
+				net.minecraft.util.math.Box box = shapeBox(client, nb);
+				String seen = null, gives = "no";
+				for (double u : new double[] {0.5, 0.25, 0.75, 0.1, 0.9}) {
+					for (double v : new double[] {0.5, 0.25, 0.75, 0.1, 0.9}) {
+						Vec3d pt = shapePoint(box, face, u, v);
+						Vec3d to = pt.subtract(eye);
+						p.setYaw((float) Math.toDegrees(Math.atan2(-to.x, to.z)));
+						p.setPitch((float) -Math.toDegrees(Math.atan2(to.y, Math.sqrt(to.x * to.x + to.z * to.z))));
+						BlockState r = want.getBlock().getPlacementState(new ItemPlacementContext(p, Hand.MAIN_HAND, stack, new BlockHitResult(pt, face, nb, false)));
+						if (r == null || !placementMatches(r, want)) {
+							continue;
+						}
+						gives = "yes";
+						if (eye.subtract(shapePoint(box, face, 0.5, 0.5)).dotProduct(normal) <= 0) {
+							seen = "faces away from you";
+						} else if (eye.distanceTo(pt) > range) {
+							seen = "too far (" + String.format("%.1f", eye.distanceTo(pt)) + ")";
+						} else {
+							BlockHitResult ray = client.world.raycast(new net.minecraft.world.RaycastContext(eye, pt.subtract(normal.multiply(0.02)),
+									net.minecraft.world.RaycastContext.ShapeType.OUTLINE, net.minecraft.world.RaycastContext.FluidHandling.NONE, p));
+							if (ray.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK && ray.getBlockPos().equals(nb) && ray.getSide() == face) {
+								seen = "VISIBLE";
+							} else if (ray.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK) {
+								seen = "blocked by " + client.world.getBlockState(ray.getBlockPos()).getBlock().getName().getString() + " at " + ray.getBlockPos().toShortString()
+										+ (ray.getBlockPos().equals(nb) ? " (" + ray.getSide() + " side)" : "");
+							} else {
+								seen = "the ray misses it";
+							}
+						}
+						if ("VISIBLE".equals(seen)) {
+							break;
+						}
+					}
+					if ("VISIBLE".equals(seen)) {
+						break;
+					}
+				}
+				out.add(face + " face of " + ns.getBlock().getName().getString() + " (" + d.asString() + "): right facing " + gives
+						+ (seen != null ? ", " + seen : ""));
+			}
+		} catch (Throwable t) {
+			out.add("(couldn't check: " + t + ")");
+		} finally {
+			p.setYaw(oldYaw);
+			p.setPitch(oldPitch);
+		}
+		return out;
 	}
 
 	private static String yn(boolean b) {
@@ -1312,12 +1381,13 @@ public final class Printer implements ClientModInitializer {
 			}
 			Direction face = d.getOpposite();
 			Vec3d normal = new Vec3d(face.getOffsetX(), face.getOffsetY(), face.getOffsetZ());
-			if (eye.subtract(Vec3d.ofCenter(nb).add(normal.multiply(0.5))).dotProduct(normal) <= 0) {
+			net.minecraft.util.math.Box nbox = shapeBox(client, nb);
+			if (eye.subtract(shapePoint(nbox, face, 0.5, 0.5)).dotProduct(normal) <= 0) {
 				continue;
 			}
 			for (double u : grid) {
 				for (double v : grid) {
-					Vec3d pt = facePoint(nb, face, u, v);
+					Vec3d pt = shapePoint(nbox, face, u, v);
 					if (eye.distanceTo(pt) > range - 0.3) {
 						continue;
 					}
@@ -2186,13 +2256,15 @@ public final class Printer implements ClientModInitializer {
 					continue; // the server placed it the wrong way when we clicked this face before
 				}
 				Vec3d normal = new Vec3d(face.getOffsetX(), face.getOffsetY(), face.getOffsetZ());
-				Vec3d faceCenter = Vec3d.ofCenter(neighbor).add(normal.multiply(0.5));
+				// the neighbour's real outline: snow layers, slabs, carpets, ... aren't full blocks
+				net.minecraft.util.math.Box nbox = shapeBox(client, neighbor);
+				Vec3d faceCenter = shapePoint(nbox, face, 0.5, 0.5);
 				if (eye.subtract(faceCenter).dotProduct(normal) <= 0) {
 					continue; // that face points away from you: you couldn't click it
 				}
 				for (double u : grid) {
 					for (double v : grid) {
-						Vec3d hitVec = facePoint(neighbor, face, u, v);
+						Vec3d hitVec = shapePoint(nbox, face, u, v);
 						if (eye.distanceTo(hitVec) > range) {
 							continue;
 						}
