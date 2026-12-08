@@ -132,6 +132,17 @@ public final class Printer implements ClientModInitializer {
 							return 1;
 						})))
 				.then(literal("why").executes(ctx -> why(ctx.getSource())))
+				.then(literal("snow")
+						.then(literal("ignore").executes(ctx -> {
+							snowBreak = false;
+							ctx.getSource().sendFeedback(Text.literal("Printer leaves snow layers alone (blocks go straight into one layer of snow)").formatted(Formatting.GREEN));
+							return 1;
+						}))
+						.then(literal("break").executes(ctx -> {
+							snowBreak = true;
+							ctx.getSource().sendFeedback(Text.literal("Printer shovels away snow layers on and next to the build").formatted(Formatting.GREEN));
+							return 1;
+						})))
 				.then(literal("lean")
 						.then(literal("on").executes(ctx -> {
 							lean = true;
@@ -380,7 +391,7 @@ public final class Printer implements ClientModInitializer {
 						continue;
 					}
 					BlockState have = client.world.getBlockState(m);
-					if (have == want || !(have.isReplaceable() || isHalfSlabToDouble(have, want)) || (fix && isSnow(have) && !isSnow(want))) {
+					if (have == want || !(have.isReplaceable() || isHalfSlabToDouble(have, want)) || (fix && snowBreak && isSnow(have) && !isSnow(want))) {
 						continue; // already right, or something else is in the way (don't break things)
 					}
 					out.add(new Missing(m.toImmutable(), want, Math.sqrt(d)));
@@ -1297,7 +1308,7 @@ public final class Printer implements ClientModInitializer {
 					continue;
 				}
 				BlockState have = client.world.getBlockState(m);
-				boolean missing = have != want && (have.isReplaceable() || isHalfSlabToDouble(have, want)) && !(fix && isSnow(have) && !isSnow(want))
+				boolean missing = have != want && (have.isReplaceable() || isHalfSlabToDouble(have, want)) && !(fix && snowBreak && isSnow(have) && !isSnow(want))
 						&& hasItem(p, want.getBlock().asItem()) && hasSupport(client, m, want);
 				if (missing || (fix && wrongToFix(client, schem, m))) {
 					if (y != curLayer && curLayer != Integer.MIN_VALUE) {
@@ -1925,7 +1936,7 @@ public final class Printer implements ClientModInitializer {
 	 */
 	private static boolean snowToClear(MinecraftClient client, World schem, BlockPos pos) {
 		BlockState have = client.world.getBlockState(pos);
-		if (!isSnow(have) || isSnow(schem.getBlockState(pos)) || breakCounts.getOrDefault(pos, 0) >= 3) {
+		if (!snowBreak || !isSnow(have) || isSnow(schem.getBlockState(pos)) || breakCounts.getOrDefault(pos, 0) >= 3) {
 			return false;
 		}
 		if (curLayer != Integer.MIN_VALUE && Math.abs(pos.getY() - curLayer) > 1) {
@@ -1942,6 +1953,9 @@ public final class Printer implements ClientModInitializer {
 	}
 
 	/** Snow layers on the ground. */
+	/** Shovel snow layers away (on) or leave them alone and place into / onto them (off, the default). */
+	private static boolean snowBreak = false;
+
 	private static boolean isSnow(BlockState s) {
 		return s.getBlock() instanceof net.minecraft.block.SnowBlock;
 	}
@@ -1952,6 +1966,9 @@ public final class Printer implements ClientModInitializer {
 	}
 
 	private static boolean isWrong(BlockState have, BlockState want) {
+		if (isSnow(have) && !snowBreak) {
+			return false; // snow is left alone: a block goes straight into one layer of it
+		}
 		if (isSnow(have) && !want.isAir() && !isSnow(want) && want.getBlock().asItem() instanceof BlockItem) {
 			return true; // snow where a block goes: shovel it away first (it hides the face to place against)
 		}

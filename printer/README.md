@@ -62,7 +62,10 @@ spots it leaves that block for a minute and carries on with the rest.
 Unreachable layers: if nothing left on the lowest layer can be reached from the level you're on (e.g.
 the floor below while you're standing on a wall), that layer is left for 30 s and the layers above are
 built meanwhile; it's tried again after that (or when you go down to it).
-Snow layers (even one layer) on or right next to the build are shovelled away first; snow up to half a block deep is walked over.
+Snow layers are left alone by default: a block goes straight into one layer of snow (like placing by
+hand), snow is clicked on to place on top of it, and snow up to half a block deep is walked over.
+Deeper snow where a block goes is skipped. To shovel snow away instead: /printer snow break
+/printer snow ignore | break   (ignore by default)
 /printer fix on | off        (on by default)
 /printer strict on | off     on (default): only place on faces it can actually see, like a player.
                              off: also use "blind" placements, for servers without anti-cheat.
