@@ -314,6 +314,10 @@ public final class Printer implements ClientModInitializer {
 			walkTick(client, schem); // get out from inside the walls before placing anything
 			return;
 		}
+		if (edgePos != null && !walk) {
+			edgePos = null; // walking was turned off: stay put
+			stopWalking(client);
+		}
 		if (edgePos != null) {
 			edgeTick(client);
 			return;
@@ -458,7 +462,7 @@ public final class Printer implements ClientModInitializer {
 				// the face that gives the right facing can't be seen from here (e.g. the end of the log you're
 				// standing on, for the next log of a beam): sneak to the edge, lean over and click it from there
 				// (only once nothing else can be placed from here, and you're not walking somewhere)
-				if (lean && edgeCand == null && edgePos == null) {
+				if (lean && walk && edgeCand == null && edgePos == null) {
 					edgeCand = pos;
 					edgeCandWant = miss.want();
 				}

@@ -50,7 +50,8 @@ Leaning over edges: when the face that gives the right facing can only be seen f
 the block you're on (e.g. the end of the log you're standing on, for the next log of a beam along a wall
 top), the printer sneaks to the edge (so you can't fall), leans over and clicks it from there, like you
 would by hand. The walker also counts those edge spots when choosing where to go.
-It only does this when nothing else can be placed from where you stand and you've stopped walking.
+It only does this when walking is on (/printer walk on), nothing else can be placed from where you
+stand, and you've stopped walking.
 /printer lean on | off       (on by default)
 Unreachable layers: if nothing left on the lowest layer can be reached from the level you're on (e.g.
 the floor below while you're standing on a wall), that layer is left for 30 s and the layers above are
