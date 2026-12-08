@@ -1441,8 +1441,8 @@ public final class Printer implements ClientModInitializer {
 				walkBestAt = now;
 				walkRepaths = 0;
 				reachSince = 0;
-				if (canWorkFrom(client, p.getEyePos(), walkTarget, walkTargetWant)) {
-					walkPath.clear(); // already somewhere it can be done from
+				if (canWorkFrom(client, p.getEyePos(), walkTarget, walkTargetWant) && facingOkHere(client, walkTarget, walkTargetWant)) {
+					walkPath.clear(); // already somewhere it can be done from (and facing the right way)
 					walkIdx = 0;
 				} else if (!makePath(client, schem, walkTarget, walkTargetWant)) {
 					giveUpTarget(client, now);
@@ -1534,6 +1534,23 @@ public final class Printer implements ClientModInitializer {
 			plainGoal = cell;
 		}
 		return false;
+	}
+
+	/**
+	 * From where you stand now, the block would come out facing the right way (directly, or by leaning over the
+	 * edge). Without this, seeing any face (e.g. the floor under a top slab) counted as "there already", the
+	 * printer never walked anywhere better, and gave up on the block after a few seconds.
+	 */
+	private static boolean facingOkHere(MinecraftClient client, BlockPos target, BlockState want) {
+		if (want == null) {
+			return true;
+		}
+		ClientPlayerEntity p = client.player;
+		if (findPlacement(client, target, want, p.getEyePos(), true) != null) {
+			return true;
+		}
+		BlockPos cell = p.getBlockPos();
+		return lean && walk && edgeSpot(client, cell.getX(), cell.getZ(), cell.getY(), target, want) != null;
 	}
 
 	private static boolean canWorkFrom(MinecraftClient client, Vec3d eye, BlockPos target, BlockState want) {
