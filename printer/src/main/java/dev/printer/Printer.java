@@ -253,6 +253,8 @@ public final class Printer implements ClientModInitializer {
 			misplaced.clear();
 			scaffoldTries.clear();
 			placeFails.clear();
+			badSpots.clear();
+			badSpotsAt.clear();
 			curLayer = Integer.MIN_VALUE;
 			layerScanTicks = 1000;
 			grid = null;
@@ -412,6 +414,12 @@ public final class Printer implements ClientModInitializer {
 			Long rest = skipUntil.get(pos);
 			if (rest != null && rest > System.nanoTime()) {
 				continue; // tried and failed recently
+			}
+			if (placed.containsKey(pos)) {
+				continue; // just placed: wait to see if the server keeps it before clicking again
+			}
+			if (nearBadSpot(pos, p.getBlockPos())) {
+				continue; // failed 3 times from here: only from somewhere else
 			}
 			if (p.getBoundingBox().intersects(new net.minecraft.util.math.Box(pos)) && !isHalfSlabToDouble(client.world.getBlockState(pos), miss.want())) {
 				continue; // would place it inside yourself
@@ -595,7 +603,31 @@ public final class Printer implements ClientModInitializer {
 	private static Block verifyWant;
 
 	/** Blocks placed and when, to check the server kept them. */
-	private record Placed(Block block, BlockState want, Direction side, long at) {
+	private record Placed(Block block, BlockState want, Direction side, long at, BlockPos from) {
+	}
+
+	/** Spots you stood on when a block failed 3 times there: that block is only tried again from somewhere else. */
+	private static final java.util.Map<BlockPos, java.util.List<BlockPos>> badSpots = new java.util.HashMap<>();
+	private static final java.util.Map<BlockPos, Long> badSpotsAt = new java.util.HashMap<>();
+
+	/** Standing at {@code cell}, is that where placing {@code target} already failed 3 times (within the last minute)? */
+	private static boolean nearBadSpot(BlockPos target, BlockPos cell) {
+		var list = badSpots.get(target);
+		if (list == null) {
+			return false;
+		}
+		Long at = badSpotsAt.get(target);
+		if (at == null || System.nanoTime() - at > 60_000_000_000L) {
+			badSpots.remove(target);
+			badSpotsAt.remove(target);
+			return false;
+		}
+		for (BlockPos b : list) {
+			if (Math.abs(b.getX() - cell.getX()) <= 1 && Math.abs(b.getZ() - cell.getZ()) <= 1 && Math.abs(b.getY() - cell.getY()) <= 1) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Faces that gave the wrong facing/axis on the server for a spot: not clicked again there. */
@@ -618,14 +650,14 @@ public final class Printer implements ClientModInitializer {
 		p.setYaw(yaw);
 		p.setPitch(pitch);
 		client.getNetworkHandler().sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(yaw, pitch, ground, p.horizontalCollision));
-		placed.put(pos, new Placed(want.getBlock(), want, how.hit.getSide(), System.nanoTime()));
+		placed.put(pos, new Placed(want.getBlock(), want, how.hit.getSide(), System.nanoTime(), p.getBlockPos()));
 		layerFails = 0;
 	}
 
 	/** After 0.6 s: did the server keep it? Spots it refuses twice are rested for 30 s. */
 	private static void checkPlaced(MinecraftClient client) {
 		if (verifyPos != null) {
-			placed.put(verifyPos, new Placed(verifyBlock, null, null, verifyAt));
+			placed.put(verifyPos, new Placed(verifyBlock, null, null, verifyAt, client.player.getBlockPos()));
 			verifyPos = null;
 		}
 		long now = System.nanoTime();
@@ -650,9 +682,25 @@ public final class Printer implements ClientModInitializer {
 				continue;
 			}
 			if (have.getBlock() != pl.block()) {
-				if (placeFails.merge(pos, 1, Integer::sum) >= 2) {
-					skipUntil.put(pos, now + 30_000_000_000L);
+				if (placeFails.merge(pos, 1, Integer::sum) >= 3) {
+					// 3 tries from here and the server never kept it: try it from another spot
 					placeFails.remove(pos);
+					var list = badSpots.computeIfAbsent(pos, k -> new java.util.ArrayList<>());
+					list.add(pl.from());
+					badSpotsAt.put(pos, now);
+					if (list.size() >= 3) {
+						skipUntil.put(pos, now + 60_000_000_000L); // 3 spots, 9 tries: leave it for a minute
+						badSpots.remove(pos);
+						badSpotsAt.remove(pos);
+					}
+					if (client.player != null) {
+						client.player.sendMessage(Text.literal("Printer: couldn't place " + pl.block().getName().getString() + " at " + pos.toShortString()
+								+ " from here, trying from somewhere else").formatted(Formatting.YELLOW), true);
+					}
+					if (walkTarget != null && walkTarget.equals(pos)) {
+						walkPath.clear();
+						walkTarget = null; // pick a new spot to stand
+					}
 				}
 			} else {
 				placeFails.remove(pos);
@@ -1616,6 +1664,9 @@ public final class Printer implements ClientModInitializer {
 			return true;
 		}
 		ClientPlayerEntity p = client.player;
+		if (nearBadSpot(target, p.getBlockPos())) {
+			return false; // it already failed from here
+		}
 		if (findPlacement(client, target, want, p.getEyePos(), true) != null) {
 			return true;
 		}
@@ -1761,6 +1812,7 @@ public final class Printer implements ClientModInitializer {
 				if (tc.squaredDistanceTo(ex, g.y + 1.62, ez) <= reach * reach
 						&& !new net.minecraft.util.math.Box(g.x0 + ci + 0.2, g.y, g.z0 + ck + 0.2, g.x0 + ci + 0.8, g.y + 1.8, g.z0 + ck + 0.8)
 								.intersects(new net.minecraft.util.math.Box(target))
+						&& !nearBadSpot(target, new BlockPos(g.x0 + ci, g.y, g.z0 + ck))
 						&& canWorkFrom(client, new Vec3d(ex, g.y + 1.62, ez), target, want)
 						&& (want == null || facesRightFrom(client, new Vec3d(ex, g.y + 1.62, ez), target, want, c))) {
 					if (firstGoalDist < 0) {

@@ -56,6 +56,9 @@ stand, and you've stopped walking.
 /printer why: when it stops, this says what it thinks about the nearest blocks it still has to place
 (in your inventory? something to place on? can it get the facing right from where you stand? resting?)
 and the nearest wrong block. If you're out of a block it says which ones and how many.
+Failed placements: after clicking a spot it waits to see if the server keeps the block before clicking it
+again. If it fails 3 times from where you stand, it walks to another spot and tries from there; after 3
+spots it leaves that block for a minute and carries on with the rest.
 Unreachable layers: if nothing left on the lowest layer can be reached from the level you're on (e.g.
 the floor below while you're standing on a wall), that layer is left for 30 s and the layers above are
 built meanwhile; it's tried again after that (or when you go down to it).
