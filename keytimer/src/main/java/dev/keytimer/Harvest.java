@@ -97,6 +97,9 @@ final class Harvest {
 	// targets
 	private static BlockPos target;
 	private static Vec3d targetAim;
+	private static long targetSince;
+	/** Crops it couldn't get its crosshair onto in time: left alone for a few seconds. */
+	private static final Map<Long, Long> avoidUntil = new HashMap<>();
 	private static long nextHitAt, pauseUntil;
 	private static int hitsUntilPause;
 	private static final Set<Long> skip = new HashSet<>();
@@ -169,6 +172,7 @@ final class Harvest {
 		pendingChecks.clear();
 		sweepChecks.clear();
 		skip.clear();
+		avoidUntil.clear();
 		fails.clear();
 		badDumpSpots.clear();
 		lastScan = 0;
@@ -847,7 +851,14 @@ final class Harvest {
 			hi = (int) Math.floor(pa) + 3;
 		}
 		ClientWorld w = client.world;
-		Direction facing = Direction.fromHorizontalDegrees(p.getYaw());
+		// the way along the lane, not where your head points right now: scoring by the head made two crops
+		// swap places as best while turning between them, so the head flicked back and forth
+		Direction facing = alongX ? (laneDir > 0 ? Direction.EAST : Direction.WEST) : (laneDir > 0 ? Direction.SOUTH : Direction.NORTH);
+		double targetScore = Double.MAX_VALUE;
+		if (target != null && now - targetSince > 2_000_000_000L) {
+			avoidUntil.put(target.asLong(), now + 3_000_000_000L); // couldn't get onto it: others first for a moment
+			target = null;
+		}
 		for (int a = Math.max(lo, aMin()); a <= Math.min(hi, aMax()); a++) {
 			for (int b = cb - 1; b <= cb + 1; b++) {
 				if (b < (alongX ? fz0 : fx0) || b > (alongX ? fz1 : fx1)) {
@@ -859,6 +870,10 @@ final class Harvest {
 				}
 				boolean work = planting ? isEmptyPlot(w, c) : isRipe(w.getBlockState(c));
 				if (!work) {
+					continue;
+				}
+				Long avoid = avoidUntil.get(c.asLong());
+				if (avoid != null && avoid > now) {
 					continue;
 				}
 				double rel = (a + 0.5 - pa) * laneDir;
@@ -874,6 +889,9 @@ final class Harvest {
 				if (rel < 0.3 && rel > -0.3 && Math.abs(b + 0.5 - pb) < 0.5) {
 					score += 1.5; // right under your feet: awkward, do it last
 				}
+				if (c.equals(target) && clearShot(client, planting ? c.down() : c, aim)) {
+					targetScore = score;
+				}
 				if (score < bestScore && clearShot(client, planting ? c.down() : c, aim)) {
 					bestScore = score;
 					best = c;
@@ -884,6 +902,10 @@ final class Harvest {
 		// walking: keep going while everything left is ahead of you; stop when something would be left behind
 		boolean go = minRel > 0.7;
 		boolean pastEnd = (pa - laneEnd) * laneDir > 0;
+		if (target != null && targetScore != Double.MAX_VALUE && bestScore > targetScore - 1.0) {
+			best = target; // stick with the one you're turning to unless another is clearly better
+			bestAim = targetAim;
+		}
 		if (best == null && pastEnd) {
 			releaseKeys(client);
 			leftovers(w, cb);
@@ -914,6 +936,7 @@ final class Harvest {
 			if (!best.equals(target)) {
 				target = best;
 				targetAim = bestAim;
+				targetSince = now;
 			}
 			float left = turnTo(p, targetAim, 26f);
 			if (now < pauseUntil || now < nextHitAt || left > 2.5f) {
