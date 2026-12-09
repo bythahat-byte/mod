@@ -280,6 +280,13 @@ public final class KeyTimer implements ClientModInitializer {
 
 		ClientTickEvents.END_CLIENT_TICK.register(KeyTimer::tick);
 		ClientTickEvents.END_CLIENT_TICK.register(Rejoin::tick);
+		// every kind of step (mine, goto, walkto, loot, deposit, slot, ...) can also be added straight to the end
+		// of the list: /keytimer mine ..., not only through /keytimer insert <n> mine ... (merged into the node below)
+		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> dispatcher.register(stepForms(literal("keytimer"), (ctx, step) -> {
+			config.steps.add(step);
+			save();
+			return list(ctx.getSource());
+		})));
 		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> dispatcher.register(literal("keytimer")
 				.executes(ctx -> list(ctx.getSource()))
 				.then(literal("add").then(argument("key", StringArgumentType.string())
