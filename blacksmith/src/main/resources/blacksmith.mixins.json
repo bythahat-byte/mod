@@ -3,7 +3,7 @@
 	"minVersion": "0.8",
 	"package": "dev.blacksmith.mixin",
 	"compatibilityLevel": "JAVA_21",
-	"client": ["ClickSlotMixin"],
+	"client": ["ClickSlotMixin", "ParticleMixin"],
 	"injectors": {
 		"defaultRequire": 1
 	}

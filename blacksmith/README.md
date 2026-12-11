@@ -30,3 +30,39 @@ then `/smith start` (or bind the toggle key in Controls). It:
 
 Settings: `/smith wait <seconds>` (furnace time, default 25), `/smith cool <seconds>` (mold cooling before
 pickup, default 8), `/smith target <n>` (full tongs, default 64). Config: `config/blacksmith.json`.
+
+## Anvil (forging armor plates)
+
+Forges the hot metal in your tongs into items at the anvil:
+
+1. Right-clicks the anvil with tongs that hold metal, for example "Tongs (Cast Iron x64)". Any metal works, including steel.
+2. In the anvil menu, clicks the **Armor** tab, then **Armor Plate**.
+3. In the Item Hopper screen, clicks **Master**.
+4. Left-clicks the top of the anvil with the hammer, then hits each white bullseye as it pops up.
+5. Right-clicks the anvil with empty tongs, then right-clicks the cauldron to quench the plate.
+6. Puts the finished plates in the chest.
+
+It repeats until no tongs have 4 or more metal left.
+
+### Teach it once
+
+Run `/anvil learn` and do one round by hand. It learns the anvil (the block you right-click with metal in your tongs), the cauldron, the chest, and **what the bullseye is**. The bullseye is whatever is under your crosshair each time you hit one. Run `/anvil learn stop` when you're done.
+
+You can also set things yourself. Look at each block and run `/anvil set anvil`, `/anvil set cauldron` or `/anvil set chest`.
+
+### Run
+
+Have tongs with metal, empty tongs and a hammer on you. Then run `/anvil start`. `/anvil stop` stops it, and `/anvil` shows what it knows.
+
+### Settings
+
+| Command | Default | What it does |
+|---|---|---|
+| `/anvil set tab <name>` | armor | the tab to open in the anvil menu |
+| `/anvil set item <name>` | armor plate | the item to make |
+| `/anvil set hammer <name>` | master | the choice in the Item Hopper screen |
+| `/anvil set metal <n>` | 4 | metal used per item |
+| `/anvil set store <n>` | 1 | store the items once you have this many |
+| `/anvil set bullseye auto` | | forget the learned bullseye |
+
+Settings are saved in `config/anvil.json`.

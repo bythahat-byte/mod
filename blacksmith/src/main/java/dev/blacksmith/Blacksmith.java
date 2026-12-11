@@ -1289,6 +1289,7 @@ public final class Blacksmith implements ClientModInitializer {
 	public void onInitializeClient() {
 		configFile = FabricLoader.getInstance().getConfigDir().resolve("blacksmith.json");
 		load();
+		Anvil.init();
 		KeyBinding.Category cat = KeyBinding.Category.create(Identifier.of("blacksmith", "main"));
 		toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding("key.blacksmith.toggle", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_UNKNOWN, cat));
 
