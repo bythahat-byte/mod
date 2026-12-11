@@ -13,6 +13,7 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
 import net.minecraft.block.ChestBlock;
 import net.minecraft.block.enums.ChestType;
 import net.minecraft.client.MinecraftClient;
@@ -78,6 +79,11 @@ public final class CheeseBot implements ClientModInitializer {
 		public int x, y, z;
 		/** Where to aim (the point you were looking at when you added it). */
 		public double ax, ay, az;
+		/** Found by /cheese scan (not added by hand): skipped quietly when it can't be reached. */
+		public boolean auto;
+		/** Where to stand to click it (from the scan), if known. */
+		public boolean hasStand;
+		public double sx, sy, sz;
 
 		Spot() {
 		}
@@ -110,10 +116,28 @@ public final class CheeseBot implements ClientModInitializer {
 		public List<Spot> cowPresses = new ArrayList<>();
 		public List<Spot> sheepPresses = new ArrayList<>();
 		public List<Spot> cellar = new ArrayList<>();
-		/** Seconds from the first clock click until the stick round starts. */
-		public double waitSeconds = 300;
+		/** Seconds from the first clock click until the stick round for cow presses. */
+		public double cowWaitSeconds = 300;
+		/** Seconds from the first clock click until the stick round for sheep presses. */
+		public double sheepWaitSeconds = 400;
 		/** How long to keep right-clicking each press (like the autoclicker on, then off). */
-		public double clickSeconds = 1.5;
+		public double clickSeconds = 1.0;
+
+		// where things are (from the screenshots / videos); /cheese scan looks for them here
+		/** Press aisles: you stand in these (feet height aisleY) facing south and click the press in front. */
+		public double[] aisleZ = {26050.3, 26052.7, 26054.7, 26056.7};
+		public double aisleY = 54;
+		public double cowAisleX1 = 113931.5, cowAisleX2 = 113947.7;
+		public double sheepAisleX1 = 113922.3, sheepAisleX2 = 113927.7;
+		/** Look-down angle when clicking presses from the aisle (degrees). */
+		public double pressPitch = 12;
+		/** Boxes the curd chests are in: x1 y1 z1 x2 y2 z2. */
+		public int[] cowChestBox = {113930, 53, 26059, 113947, 66, 26064};
+		public int[] sheepChestBox = {113920, 53, 26059, 113929, 66, 26064};
+		/** Around here, chests with a "cheese cellar" sign on them. */
+		public int[] cellarCenter = {113947, 55, 26057};
+		public int cellarRadius = 14;
+		public String cellarSign = "cheese cellar";
 		/** Start over (fill the presses again) after storing the cheese. */
 		public boolean loop = false;
 		/** Words the item names have to contain (not case sensitive). */
@@ -202,6 +226,8 @@ public final class CheeseBot implements ClientModInitializer {
 	static List<Spot> route = new ArrayList<>();
 	static int routeIndex;
 	static long firstClickAt;
+	/** Stick rounds: 0 = cow next, 1 = sheep next, 2 = both done. */
+	static int stickStage;
 	static boolean collectAfterDeposit;
 	static int ticks, tries, clicksLeft, replans, phaseTicks, noItemTicks;
 	static int[] work = new int[8];
@@ -281,12 +307,21 @@ public final class CheeseBot implements ClientModInitializer {
 			return 1;
 		}));
 		root.then(literal("status").executes(ctx -> status()));
-		root.then(literal("wait").then(argument("seconds", DoubleArgumentType.doubleArg(0, 36000)).executes(ctx -> {
-			config.waitSeconds = DoubleArgumentType.getDouble(ctx, "seconds");
+		root.then(literal("wait").then(literal("cow").then(argument("seconds", DoubleArgumentType.doubleArg(0, 36000)).executes(ctx -> {
+			config.cowWaitSeconds = DoubleArgumentType.getDouble(ctx, "seconds");
 			save();
-			say("Waits " + fmt(config.waitSeconds) + " s from the first clock click before the stick round.", Formatting.GREEN);
+			say("Cow presses get the stick " + fmt(config.cowWaitSeconds) + " s after the first clock click.", Formatting.GREEN);
 			return 1;
-		})));
+		}))).then(literal("sheep").then(argument("seconds", DoubleArgumentType.doubleArg(0, 36000)).executes(ctx -> {
+			config.sheepWaitSeconds = DoubleArgumentType.getDouble(ctx, "seconds");
+			save();
+			say("Sheep presses get the stick " + fmt(config.sheepWaitSeconds) + " s after the first clock click.", Formatting.GREEN);
+			return 1;
+		}))));
+		root.then(literal("scan").executes(ctx -> {
+			scan(true);
+			return 1;
+		}));
 		root.then(literal("click").then(argument("seconds", DoubleArgumentType.doubleArg(0.05, 30)).executes(ctx -> {
 			config.clickSeconds = DoubleArgumentType.getDouble(ctx, "seconds");
 			save();
@@ -331,7 +366,8 @@ public final class CheeseBot implements ClientModInitializer {
 	}
 
 	private static int help() {
-		say(Text.literal("Set up: look at each thing and run /cheese add cowchest | sheepchest | cowpress | sheeppress | cellar"
+		say(Text.literal("/cheese start runs it all (it finds the presses and chests by itself the first time; /cheese scan to look again)."
+				+ " By hand instead: look at each thing and run /cheese add cowchest | sheepchest | cowpress | sheeppress | cellar"
 				+ " (or /cheese pos1 + /cheese pos2 on two corners, look at one press and /cheese fill cowpress to add every block like it in the box)."
 				+ " Then /cheese start. Also: list, remove, clear, stop, status, wait <s>, click <s>, loop on|off, start clock|stick|collect|deposit.")
 				.formatted(Formatting.YELLOW));
@@ -455,7 +491,7 @@ public final class CheeseBot implements ClientModInitializer {
 			}
 			say(sb.toString(), li.isEmpty() ? Formatting.GRAY : Formatting.WHITE);
 		}
-		say("wait " + fmt(config.waitSeconds) + " s, click " + fmt(config.clickSeconds) + " s, loop " + (config.loop ? "on" : "off"), Formatting.GRAY);
+		say("wait cow " + fmt(config.cowWaitSeconds) + " s, sheep " + fmt(config.sheepWaitSeconds) + " s, click " + fmt(config.clickSeconds) + " s, loop " + (config.loop ? "on" : "off"), Formatting.GRAY);
 		return 1;
 	}
 
@@ -463,7 +499,8 @@ public final class CheeseBot implements ClientModInitializer {
 		if (phase == Phase.IDLE) {
 			say("Not running.", Formatting.GRAY);
 		} else {
-			String extra = firstClickAt > 0 ? ", " + fmt(Math.max(0, Math.round(config.waitSeconds - (System.currentTimeMillis() - firstClickAt) / 1000.0))) + " s of the wait left" : "";
+			String extra = firstClickAt > 0 && stickStage < 2 ? ", " + fmt(Math.max(0, Math.round(stickWait() - (System.currentTimeMillis() - firstClickAt) / 1000.0)))
+					+ " s until the " + (stickStage == 0 ? "cow" : "sheep") + " stick round" : "";
 			say("Phase " + phase.name().toLowerCase(Locale.ROOT) + (target != null ? ", at " + target.shortString() : "") + extra, Formatting.YELLOW);
 		}
 		return 1;
@@ -474,8 +511,12 @@ public final class CheeseBot implements ClientModInitializer {
 		if (c.player == null) {
 			return 0;
 		}
+		if (config.cowPresses.isEmpty() && config.sheepPresses.isEmpty() || config.cellar.isEmpty()
+				|| (config.cowChests.isEmpty() && config.sheepChests.isEmpty())) {
+			scan(false);
+		}
 		if (config.cowPresses.isEmpty() && config.sheepPresses.isEmpty() && from != Phase.DEPOSIT) {
-			say("No presses added yet. Look at a press and /cheese add cowpress (or sheeppress).", Formatting.RED);
+			say("No presses found. Stand in the press room and /cheese scan, or look at a press and /cheese add cowpress (or sheeppress).", Formatting.RED);
 			return 0;
 		}
 		if (from == Phase.FILL && config.cowChests.isEmpty() && config.sheepChests.isEmpty()) {
@@ -491,11 +532,15 @@ public final class CheeseBot implements ClientModInitializer {
 		skipped.clear();
 		ignoreItems.clear();
 		itemTries.clear();
-		firstClickAt = 0;
+		firstClickAt = from == Phase.STICK ? 1 : 0; // starting at the stick round: no waiting
+		stickStage = 0;
 		collectAfterDeposit = false;
 		sheepTurn = false;
 		route = new ArrayList<>();
-		enter(from);
+		if (from == Phase.COLLECT || from == Phase.DEPOSIT) {
+			stickStage = 2;
+		}
+		enter(from == Phase.STICK ? Phase.WAIT : from);
 		say("Started (" + from.name().toLowerCase(Locale.ROOT) + "). /cheese stop to stop.", Formatting.GREEN);
 		return 1;
 	}
@@ -527,10 +572,12 @@ public final class CheeseBot implements ClientModInitializer {
 		phaseTicks = 0;
 		noItemTicks = 0;
 		path.clear();
-		if (p == Phase.CLOCK || p == Phase.STICK) {
-			if (route.isEmpty() || p == Phase.CLOCK) {
-				route = orderRoute();
-			}
+		if (p == Phase.CLOCK) {
+			route = orderRoute(config.cowPresses, config.sheepPresses);
+			routeIndex = 0;
+		}
+		if (p == Phase.STICK) {
+			route = orderRoute(stickStage == 0 ? config.cowPresses : config.sheepPresses, List.of());
 			routeIndex = 0;
 		}
 		if (p == Phase.WAIT && firstClickAt == 0) {
@@ -539,12 +586,17 @@ public final class CheeseBot implements ClientModInitializer {
 	}
 
 	/** All presses (cow then sheep), each side visited nearest-first. */
-	static List<Spot> orderRoute() {
+	static List<Spot> orderRoute(List<Spot> first, List<Spot> second) {
 		MinecraftClient c = MinecraftClient.getInstance();
 		Vec3d from = new Vec3d(c.player.getX(), c.player.getY(), c.player.getZ());
 		List<Spot> out = new ArrayList<>();
-		for (List<Spot> side : List.of(config.cowPresses, config.sheepPresses)) {
-			List<Spot> left = new ArrayList<>(side);
+		for (List<Spot> side : List.of(first, second)) {
+			List<Spot> left = new ArrayList<>();
+			for (Spot s : side) {
+				if (!skipped.contains(s)) {
+					left.add(s); // leaves out things that turned out not to be presses
+				}
+			}
 			while (!left.isEmpty()) {
 				Spot best = null;
 				double bd = Double.MAX_VALUE;
@@ -709,6 +761,210 @@ public final class CheeseBot implements ClientModInitializer {
 		}
 	}
 
+	// ---- scan: find the presses and chests from the known layout
+
+	/** Finds the presses, curd chests and cellar chests and replaces the lists with them. */
+	static void scan(boolean loud) {
+		MinecraftClient c = MinecraftClient.getInstance();
+		if (c.player == null || c.world == null) {
+			return;
+		}
+		Map<String, Integer> names = new HashMap<>();
+		List<Spot> cowP = scanPresses(c, config.cowAisleX1, config.cowAisleX2, names);
+		List<Spot> sheepP = scanPresses(c, config.sheepAisleX1, config.sheepAisleX2, names);
+		List<Spot> cowC = scanChests(c, config.cowChestBox);
+		List<Spot> sheepC = scanChests(c, config.sheepChestBox);
+		List<Spot> cel = scanCellar(c);
+		if (cowP.isEmpty() && sheepP.isEmpty() && cowC.isEmpty() && sheepC.isEmpty() && cel.isEmpty()) {
+			say("Found nothing: go to the cheese press room (near " + (int) config.cowAisleX1 + " " + (int) config.aisleY + " "
+					+ (int) config.aisleZ[0] + ") and try again.", Formatting.RED);
+			return;
+		}
+		// keep anything you added by hand
+		config.cowPresses.removeIf(x -> x.auto);
+		config.sheepPresses.removeIf(x -> x.auto);
+		config.cowChests.removeIf(x -> x.auto);
+		config.sheepChests.removeIf(x -> x.auto);
+		config.cellar.removeIf(x -> x.auto);
+		config.cowPresses.addAll(cowP);
+		config.sheepPresses.addAll(sheepP);
+		config.cowChests.addAll(cowC);
+		config.sheepChests.addAll(sheepC);
+		config.cellar.addAll(cel);
+		save();
+		say("Found " + cowP.size() + " cow presses, " + sheepP.size() + " sheep presses, " + cowC.size() + " cow curd chests, "
+				+ sheepC.size() + " sheep curd chests, " + cel.size() + " cheese cellar chests.", Formatting.GREEN);
+		if (loud && !names.isEmpty()) {
+			StringBuilder sb = new StringBuilder("Press parts hit: ");
+			names.forEach((k, v) -> sb.append(k).append(" x").append(v).append("  "));
+			say(sb.toString(), Formatting.GRAY);
+		}
+	}
+
+	static boolean terrain(BlockState st) {
+		Block b = st.getBlock();
+		return b == Blocks.STONE || b == Blocks.COBBLESTONE || b == Blocks.GRAVEL || b == Blocks.DIRT || b == Blocks.ANDESITE
+				|| b == Blocks.DIORITE || b == Blocks.GRANITE || b == Blocks.STONE_BRICKS || b == Blocks.TORCH || b == Blocks.WALL_TORCH
+				|| b == Blocks.TUFF || b == Blocks.DEEPSLATE || b == Blocks.COARSE_DIRT || b instanceof ChestBlock
+				|| b instanceof net.minecraft.block.AbstractSignBlock;
+	}
+
+	/**
+	 * Walks a virtual eye along each aisle, looking south and a little down like you do with the
+	 * autoclicker, and notes what it hits right in front: every thing hit a few times is a press.
+	 */
+	static List<Spot> scanPresses(MinecraftClient c, double x1, double x2, Map<String, Integer> names) {
+		ClientWorld w = c.world;
+		double pitch = Math.toRadians(config.pressPitch);
+		Vec3d dir = new Vec3d(0, -Math.sin(pitch), Math.cos(pitch));
+		double eyeH = c.player.getEyeY() - c.player.getY();
+		List<Spot> out = new ArrayList<>();
+		for (double az : config.aisleZ) {
+			Map<String, double[]> hits = new HashMap<>(); // key -> [n, sum x, sum hx, sum hy, sum hz, bx, by, bz]
+			for (double x = Math.min(x1, x2); x <= Math.max(x1, x2) + 1e-6; x += 0.2) {
+				Vec3d eye = new Vec3d(x, config.aisleY + eyeH, az);
+				Vec3d end = eye.add(dir.multiply(3.0));
+				BlockHitResult bh = w.raycast(new RaycastContext(eye, end, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, c.player));
+				Vec3d hit = null;
+				String key = null;
+				BlockPos pos = null;
+				String name = null;
+				if (bh.getType() == HitResult.Type.BLOCK) {
+					hit = bh.getPos();
+					pos = bh.getBlockPos();
+					BlockState st = w.getBlockState(pos);
+					if (!terrain(st)) {
+						key = "b" + pos.asLong();
+						name = st.getBlock().getName().getString();
+					} else {
+						hit = null;
+					}
+				}
+				double far = hit == null ? 3.0 : hit.distanceTo(eye);
+				for (net.minecraft.entity.Entity e : w.getOtherEntities(c.player, new Box(eye, end).expand(1.0))) {
+					if (e instanceof net.minecraft.entity.player.PlayerEntity || e instanceof ItemEntity) {
+						continue;
+					}
+					java.util.Optional<Vec3d> eh = e.getBoundingBox().raycast(eye, end);
+					if (eh.isPresent() && eh.get().distanceTo(eye) < far) {
+						far = eh.get().distanceTo(eye);
+						hit = eh.get();
+						key = "e" + e.getId();
+						pos = BlockPos.ofFloored(e.getX(), e.getY(), e.getZ());
+						name = e.getType().getName().getString();
+					}
+				}
+				if (key == null || hit == null || Math.abs(hit.z - az) > 2.6) {
+					continue;
+				}
+				double[] h = hits.computeIfAbsent(key, k -> new double[8]);
+				h[0]++;
+				h[1] += x;
+				h[2] += hit.x;
+				h[3] += hit.y;
+				h[4] += hit.z;
+				h[5] = pos.getX();
+				h[6] = pos.getY();
+				h[7] = pos.getZ();
+				names.merge(name, 1, Integer::sum);
+			}
+			List<double[]> found = new ArrayList<>(hits.values());
+			found.sort((a, b) -> Double.compare(a[1] / a[0], b[1] / b[0]));
+			for (double[] h : found) {
+				if (h[0] < 2) {
+					continue; // a thin post or a stray hit, not the press
+				}
+				Vec3d aim = new Vec3d(h[2] / h[0], h[3] / h[0], h[4] / h[0]).add(dir.multiply(0.05));
+				Spot s = new Spot(new BlockPos((int) h[5], (int) h[6], (int) h[7]), aim);
+				s.auto = true;
+				s.hasStand = true;
+				s.sx = h[1] / h[0];
+				s.sy = config.aisleY;
+				s.sz = az;
+				out.add(s);
+			}
+		}
+		return out;
+	}
+
+	/** Chests in the box whose front is open (so they can be clicked), one per double chest. */
+	static List<Spot> scanChests(MinecraftClient c, int[] box) {
+		ClientWorld w = c.world;
+		List<Spot> out = new ArrayList<>();
+		if (box == null || box.length < 6) {
+			return out;
+		}
+		Set<BlockPos> have = new HashSet<>();
+		for (BlockPos p : BlockPos.iterate(new BlockPos(box[0], box[1], box[2]), new BlockPos(box[3], box[4], box[5]))) {
+			BlockState st = w.getBlockState(p);
+			if (!(st.getBlock() instanceof ChestBlock) || have.contains(p)) {
+				continue;
+			}
+			Direction f = st.get(ChestBlock.FACING);
+			BlockPos front = p.offset(f);
+			if (!w.getBlockState(front).getCollisionShape(w, front).isEmpty()) {
+				continue; // buried behind something
+			}
+			BlockPos ip = p.toImmutable();
+			have.add(ip);
+			BlockPos other = otherHalf(st, ip);
+			if (other != null) {
+				have.add(other);
+			}
+			Vec3d aim = Vec3d.ofCenter(ip).add(f.getOffsetX() * 0.46, -0.06, f.getOffsetZ() * 0.46);
+			Spot s = new Spot(ip, aim);
+			s.auto = true;
+			out.add(s);
+		}
+		return out;
+	}
+
+	/** Chests with a "cheese cellar" sign on them near the cellar, left (north) ones first, low ones first. */
+	static List<Spot> scanCellar(MinecraftClient c) {
+		ClientWorld w = c.world;
+		List<Spot> out = new ArrayList<>();
+		int[] cc = config.cellarCenter;
+		int r = config.cellarRadius;
+		Set<BlockPos> have = new HashSet<>();
+		for (BlockPos p : BlockPos.iterate(new BlockPos(cc[0] - r, cc[1] - 4, cc[2] - r), new BlockPos(cc[0] + r, cc[1] + 6, cc[2] + r))) {
+			if (!(w.getBlockEntity(p) instanceof net.minecraft.block.entity.SignBlockEntity sign)) {
+				continue;
+			}
+			StringBuilder text = new StringBuilder();
+			for (Text t : sign.getFrontText().getMessages(false)) {
+				text.append(t.getString()).append(' ');
+			}
+			for (Text t : sign.getBackText().getMessages(false)) {
+				text.append(t.getString()).append(' ');
+			}
+			if (!text.toString().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ").contains(config.cellarSign)) {
+				continue;
+			}
+			BlockState st = w.getBlockState(p);
+			if (!(st.getBlock() instanceof net.minecraft.block.WallSignBlock)) {
+				continue;
+			}
+			Direction f = st.get(net.minecraft.block.WallSignBlock.FACING);
+			BlockPos chest = p.offset(f.getOpposite()).toImmutable();
+			BlockState cs = w.getBlockState(chest);
+			if (!(cs.getBlock() instanceof ChestBlock) || have.contains(chest)) {
+				continue;
+			}
+			have.add(chest);
+			BlockPos other = otherHalf(cs, chest);
+			if (other != null) {
+				have.add(other);
+			}
+			// aim at the strip of the chest's front below the sign
+			Vec3d aim = new Vec3d(chest.getX() + 0.5 + f.getOffsetX() * 0.46, chest.getY() + 0.14, chest.getZ() + 0.5 + f.getOffsetZ() * 0.46);
+			Spot s = new Spot(chest, aim);
+			s.auto = true;
+			out.add(s);
+		}
+		out.sort((a, b) -> a.z != b.z ? Integer.compare(a.z, b.z) : a.y != b.y ? Integer.compare(a.y, b.y) : Integer.compare(a.x, b.x));
+		return out;
+	}
+
 	// ---- fill
 
 	private static void tickFill(MinecraftClient c) {
@@ -788,7 +1044,8 @@ public final class CheeseBot implements ClientModInitializer {
 		int best = g.bestCell((x, y, z) -> {
 			Vec3d eye = new Vec3d(x + 0.5, y, z + 0.5).add(eyeOff);
 			return eye.distanceTo(aim) <= reach && visible(c, eye, aim, target.pos());
-		}, (x, y, z) -> new Vec3d(x + 0.5, y + 1.6, z + 0.5).distanceTo(aim) * 0.2);
+		}, (x, y, z) -> target.hasStand ? Math.hypot(x + 0.5 - target.sx, z + 0.5 - target.sz) * 1.5 + Math.abs(y - target.sy) * 3
+				: new Vec3d(x + 0.5, y + 1.6, z + 0.5).distanceTo(aim) * 0.2);
 		startPath(c, g, best);
 	}
 
@@ -810,7 +1067,9 @@ public final class CheeseBot implements ClientModInitializer {
 	static void failTarget(MinecraftClient c, String why) {
 		keys(c, false, false);
 		if (target != null) {
-			say("Skipped " + target.shortString() + ": " + why + ".", Formatting.RED);
+			if (!target.auto) {
+				say("Skipped " + target.shortString() + ": " + why + ".", Formatting.RED);
+			}
 			skipped.add(target);
 		} else if (targetItem != null) {
 			ignoreItems.add(targetItem.getId());
@@ -1034,7 +1293,8 @@ public final class CheeseBot implements ClientModInitializer {
 				if (clock) {
 					enter(Phase.WAIT);
 				} else {
-					say("Every press unlocked. Picking up the cheese.", Formatting.GREEN);
+					say("Every " + (stickStage == 0 ? "cow" : "sheep") + " press unlocked. Picking up the cheese.", Formatting.GREEN);
+					stickStage++;
 					enter(Phase.COLLECT);
 				}
 				return;
@@ -1058,16 +1318,30 @@ public final class CheeseBot implements ClientModInitializer {
 	}
 
 	private static void tickWait(MinecraftClient c) {
-		long left = firstClickAt + (long) (config.waitSeconds * 1000) - System.currentTimeMillis();
+		if (stickStage >= 2) {
+			finishRun(c);
+			return;
+		}
+		List<Spot> side = stickStage == 0 ? config.cowPresses : config.sheepPresses;
+		if (side.isEmpty()) {
+			stickStage++;
+			return;
+		}
+		long left = firstClickAt + (long) (stickWait() * 1000) - System.currentTimeMillis();
 		keys(c, false, false);
+		String kind = stickStage == 0 ? "cow" : "sheep";
 		if (left <= 0) {
-			say("Wait over. Starting the stick round.", Formatting.GREEN);
+			say("Wait over. Starting the stick round for the " + kind + " presses.", Formatting.GREEN);
 			enter(Phase.STICK);
 			return;
 		}
 		if (phaseTicks % 10 == 1) {
-			bar("pressing, stick round in " + (left / 1000 + 1) + " s");
+			bar("pressing, " + kind + " stick round in " + (left / 1000 + 1) + " s");
 		}
+	}
+
+	static double stickWait() {
+		return stickStage == 0 ? config.cowWaitSeconds : config.sheepWaitSeconds;
 	}
 
 	// ---- collect
@@ -1175,6 +1449,10 @@ public final class CheeseBot implements ClientModInitializer {
 					phaseTicks = 30;
 					return;
 				}
+				if (stickStage < 2) {
+					enter(Phase.WAIT); // the sheep presses still need their stick round
+					return;
+				}
 				finishRun(c);
 				return;
 			}
@@ -1183,6 +1461,11 @@ public final class CheeseBot implements ClientModInitializer {
 				if (!fullCellar.contains(s) && !skipped.contains(s)) {
 					left.add(s);
 				}
+			}
+			if (left.isEmpty() && config.cellar.isEmpty() && stickStage < 2) {
+				say("No cheese cellar chests found, keeping the cheese for now.", Formatting.YELLOW);
+				enter(Phase.WAIT);
+				return;
 			}
 			if (left.isEmpty()) {
 				stop(config.cellar.isEmpty() ? "Done: cheese picked up (no cellar chests added, so it's still in your inventory)."
@@ -1208,6 +1491,7 @@ public final class CheeseBot implements ClientModInitializer {
 			ignoreItems.clear();
 			itemTries.clear();
 			firstClickAt = 0;
+			stickStage = 0;
 			sheepTurn = false;
 			enter(config.cowChests.isEmpty() && config.sheepChests.isEmpty() ? Phase.CLOCK : Phase.FILL);
 		} else {

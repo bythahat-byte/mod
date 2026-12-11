@@ -6,16 +6,25 @@ One run does this:
 
 1. Takes **cow curds** from the cow-curd chests and puts them in the **cow presses**, then does the same for **sheep**.
 2. Walks to every press and right-clicks it over and over for a moment with a **clock** in hand. This starts the pressing.
-3. Waits until **300 s** have passed since the **first** clock click.
-4. Does the same round again with a **stick**. This unlocks the presses.
-5. Picks up the cheese lying on the ground around the presses.
-6. Puts the cheese in the **cheese cellar** chests.
+3. When **300 s** have passed since the **first** clock click, does the cow presses again with a **stick**. This unlocks them.
+4. Picks up the cheese lying on the ground and puts it in the **cheese cellar** chests.
+5. When **400 s** have passed since the first clock click, does the stick round for the **sheep** presses, then picks up and stores that cheese too.
 
 You don't need the `;` autoclicker for this. The bot right-clicks every tick by itself.
 
-## Setting it up (once)
+## Setting it up
 
-Look at each thing and run the command for it:
+**Usually there's nothing to set up.** The first `/cheese start` finds everything by itself, from the layout in the screenshots and videos:
+
+- **Cow presses:** the press block at x 113932–113948, clicked from the four aisles (z ≈ 26050, 26052.7, 26054.7, 26056.7) facing south.
+- **Sheep presses:** the press block at x 113922–113928, clicked from the same aisles.
+- **Cow curd chests:** the chest wall south of x ≈ 113938, z ≈ 26058.
+- **Sheep curd chests:** the chest wall south of x ≈ 113925, z ≈ 26058.
+- **Cheese cellar:** every chest with a "Cheese Cellar" sign near 113947 55 26057. The left (north) ones are filled first.
+
+Be in the press room when you run it. To look again, run `/cheese scan`. It says how many of each it found; send me that line if a number looks wrong.
+
+To add things by hand instead (the found ones are kept), look at each thing and run the command for it:
 
 | What | Command |
 |---|---|
@@ -53,7 +62,7 @@ Have a **clock** and a **stick** somewhere in your inventory. Leave some free sl
 |---|---|
 | `/cheese start` | runs everything |
 | `/cheese start clock` | starts from the clock round (presses already filled) |
-| `/cheese start stick` | starts from the stick round |
+| `/cheese start stick` | stick rounds now (cow, then sheep), no waiting |
 | `/cheese start collect` | starts from picking up the cheese |
 | `/cheese start deposit` | only stores the cheese |
 | `/cheese stop` | stops |
@@ -63,8 +72,9 @@ Have a **clock** and a **stick** somewhere in your inventory. Leave some free sl
 
 | Command | Default | What it does |
 |---|---|---|
-| `/cheese wait <seconds>` | 300 | time from the first clock click until the stick round |
-| `/cheese click <seconds>` | 1.5 | how long each press is right-clicked |
+| `/cheese wait cow <seconds>` | 300 | time from the first clock click until the cow stick round |
+| `/cheese wait sheep <seconds>` | 400 | time from the first clock click until the sheep stick round |
+| `/cheese click <seconds>` | 1 | how long each press is right-clicked |
 | `/cheese loop on\|off` | off | start over after the cheese is stored |
 | `/cheese reach <blocks>` | 4 | how far away it stands to click |
 | `/cheese word cow\|sheep\|curd\|cheese <text>` | | which item names count; for example, curds need "cow" and "curd" in the name |
