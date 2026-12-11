@@ -241,6 +241,12 @@ public final class Anvil {
 
 	static void set(String what, BlockPos p, Vec3d aim) {
 		int[] a = {p.getX(), p.getY(), p.getZ()};
+		int[] old = switch (what) {
+			case "anvil" -> config.anvil;
+			case "cauldron" -> config.cauldron;
+			default -> config.chest;
+		};
+		boolean same = java.util.Arrays.equals(old, a);
 		double[] v = {aim.x, aim.y, aim.z};
 		switch (what) {
 			case "anvil" -> {
@@ -254,7 +260,9 @@ public final class Anvil {
 			default -> config.chest = a;
 		}
 		save();
-		say("The " + what + " is at " + p.toShortString() + ".", Formatting.GREEN);
+		if (!same) {
+			say("The " + what + " is at " + p.toShortString() + ".", Formatting.GREEN);
+		}
 	}
 
 	// ------------------------------------------------------------------ learning
@@ -355,6 +363,10 @@ public final class Anvil {
 			ItemStack shown = displayed(e);
 			if (shown != null) {
 				sig += ":" + (shown.isEmpty() ? "empty" : Registries.ITEM.getId(shown.getItem()).toString());
+				net.minecraft.util.Identifier model = shown.isEmpty() ? null : shown.get(net.minecraft.component.DataComponentTypes.ITEM_MODEL);
+				if (model != null && !model.toString().equals(Registries.ITEM.getId(shown.getItem()).toString())) {
+					sig += "|" + model;
+				}
 			}
 			out.add(new Seen(sig, e.getBoundingBox().getCenter(), tick));
 		}
@@ -383,7 +395,8 @@ public final class Anvil {
 		Seen best = null;
 		for (Seen s : candidates(c, 8)) {
 			if (config.bullseye != null) {
-				if (!s.sig().equals(config.bullseye)) {
+				// exact match; a bullseye learned before models were noted matches any model of that item
+				if (!s.sig().equals(config.bullseye) && !(s.sig().startsWith(config.bullseye + "|") && !config.bullseye.contains("|"))) {
 					continue;
 				}
 			} else if (!s.sig().startsWith("p:") || NOT_BULLSEYE.contains(s.sig())) {
