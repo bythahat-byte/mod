@@ -21,5 +21,9 @@ It shows once you right-click a ballista (while you stay within 10 blocks of it)
 With a target set, the action bar also shows the yaw and pitch to aim at to hit it, and how far up/down and
 left/right you are from that.
 
-Only shots that leave from right next to you, roughly where you're looking, are learned from, so other
+Every left click counts as a possible shot, whether you click the ballista entity, a block or the air. For 3 seconds afterwards, the
+first thing that flies off from near you is tracked as the bolt. That covers bolts the plugin spawns new, and bolts that sit there
+and then get launched. So you don't need to right-click the ballista first; just left-click it to fire.
+
+Otherwise, only shots that leave from right next to you, roughly where you're looking, are learned from, so other
 people's bolts don't mess it up. Check the server's rules before using it.

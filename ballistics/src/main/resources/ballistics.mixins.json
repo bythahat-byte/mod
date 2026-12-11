@@ -1,0 +1,10 @@
+{
+	"required": true,
+	"minVersion": "0.8",
+	"package": "dev.ballistics.mixin",
+	"compatibilityLevel": "JAVA_21",
+	"client": ["AttackMixin"],
+	"injectors": {
+		"defaultRequire": 0
+	}
+}

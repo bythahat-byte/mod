@@ -104,6 +104,8 @@ public final class Ballistics implements ClientModInitializer {
 		Vec3d mPos;
 		float mYaw, mPitch;
 		int still;
+		/** Appeared right after you left-clicked (fired). */
+		boolean fromClick;
 
 		Track(Entity e, String type, Vec3d eye, float yaw, float pitch) {
 			this.e = e;
@@ -124,6 +126,42 @@ public final class Ballistics implements ClientModInitializer {
 	/** The ballista you last right-clicked, and when you last left-clicked (fired) it. */
 	private static Entity ballista;
 	private static int fireTick = -10000;
+	/** Your last left click anywhere (a ballista that's a block, an entity, or the air). */
+	private static int clickTick = -10000;
+	private static Vec3d clickEye;
+	private static float clickYaw, clickPitch;
+	private static boolean prevAttackDown;
+	private static final Map<Integer, Vec3d> clickWatch = new HashMap<>();
+	/** Where you were when a left click last fired a bolt we learned from, and when. */
+	private static Vec3d shotEye;
+	private static int shotTick = -100000;
+
+	/** Called on every left click (from the mixin, and from watching the attack key). */
+	public static void onLeftClick() {
+		MinecraftClient c = MinecraftClient.getInstance();
+		ClientPlayerEntity p = c.player;
+		if (p == null || tickCount - clickTick < 2) {
+			return;
+		}
+		clickTick = tickCount;
+		clickEye = p.getEyePos();
+		clickYaw = p.getYaw();
+		clickPitch = p.getPitch();
+		// some ballistas fire a bolt that already exists (moved, not spawned): watch what's nearby too
+		clickWatch.clear();
+		if (c.world != null) {
+			for (Entity e : c.world.getOtherEntities(p, p.getBoundingBox().expand(8))) {
+				if (!(e instanceof PlayerEntity) && !(e instanceof ItemEntity) && !(e instanceof ExperienceOrbEntity) && e != p.getVehicle()
+						&& !tracks.containsKey(e.getId())) {
+					clickWatch.put(e.getId(), new Vec3d(e.getX(), e.getY(), e.getZ()));
+				}
+			}
+		}
+		if (c.crosshairTarget instanceof net.minecraft.util.hit.EntityHitResult eh && !(eh.getEntity() instanceof PlayerEntity)) {
+			ballista = eh.getEntity(); // clicked the ballista itself: remember it
+			fireTick = tickCount;
+		}
+	}
 
 	// --------------------------------------------------------------- preview
 	private static final List<Vec3d> arc = new ArrayList<>();
@@ -233,6 +271,9 @@ public final class Ballistics implements ClientModInitializer {
 		if (config.always || p.hasVehicle() || machineValid(p)) {
 			return true;
 		}
+		if (shotEye != null && tickCount - shotTick < 20 * 600 && p.getEyePos().distanceTo(shotEye) < 10) {
+			return true; // you fired a bolt from here recently
+		}
 		ItemStack s = p.getMainHandStack();
 		String name = s.isEmpty() ? "" : s.getName().getString().toLowerCase(Locale.ROOT);
 		return name.contains("bolt") || name.contains("ballista");
@@ -283,6 +324,11 @@ public final class Ballistics implements ClientModInitializer {
 			prevPitch = p.getPitch();
 			return;
 		}
+		boolean down = client.options.attackKey.isPressed();
+		if (down && !prevAttackDown && client.currentScreen == null) {
+			onLeftClick(); // in case the click hook didn't catch it
+		}
+		prevAttackDown = down;
 		watchShots(w, p);
 		boolean act = active(p);
 		showing = act;
@@ -313,16 +359,22 @@ public final class Ballistics implements ClientModInitializer {
 			if (!seen.add(id)) {
 				continue;
 			}
-			if (!candidate(e, p) || e == ballista) {
+			if (e == ballista || e == p || e instanceof PlayerEntity || e instanceof ItemEntity || e instanceof ExperienceOrbEntity || e == p.getVehicle()) {
 				continue;
 			}
 			Vec3d pos = new Vec3d(e.getX(), e.getY(), e.getZ());
+			// anything that shows up near you just after you left-click is the bolt the ballista shot
+			boolean fromClick = clickEye != null && tickCount - clickTick <= 60 && pos.distanceTo(clickEye) < 14;
+			if (!fromClick && !candidate(e, p)) {
+				continue;
+			}
 			boolean fromMachine = machineValid(p) && tickCount - fireTick <= 60 && pos.distanceTo(machinePos()) < 6;
-			if (!fromMachine && (!prevActive || pos.distanceTo(prevEye) > 8)) {
+			if (!fromClick && !fromMachine && (!prevActive || pos.distanceTo(prevEye) > 8)) {
 				continue;
 			}
 			String type = net.minecraft.registry.Registries.ENTITY_TYPE.getId(e.getType()).toString();
-			Track t = new Track(e, type, prevEye, prevYaw, prevPitch);
+			Track t = fromClick ? new Track(e, type, clickEye, clickYaw, clickPitch) : new Track(e, type, prevEye, prevYaw, prevPitch);
+			t.fromClick = fromClick;
 			if (fromMachine) {
 				t.mPos = machinePos();
 				t.mYaw = ballista.getYaw();
@@ -330,6 +382,34 @@ public final class Ballistics implements ClientModInitializer {
 			}
 			t.pts.add(pos);
 			tracks.put(id, t);
+		}
+		if (!clickWatch.isEmpty()) {
+			if (tickCount - clickTick > 60) {
+				clickWatch.clear();
+			} else {
+				Iterator<Map.Entry<Integer, Vec3d>> wi = clickWatch.entrySet().iterator();
+				while (wi.hasNext()) {
+					Map.Entry<Integer, Vec3d> en = wi.next();
+					Entity e = w.getEntityById(en.getKey());
+					if (e == null || e.isRemoved()) {
+						wi.remove();
+						continue;
+					}
+					Vec3d pos = new Vec3d(e.getX(), e.getY(), e.getZ());
+					if (pos.distanceTo(en.getValue()) > 0.5 && e != ballista) {
+						// it just started flying: that's the bolt
+						String type = net.minecraft.registry.Registries.ENTITY_TYPE.getId(e.getType()).toString();
+						Track t = new Track(e, type, clickEye, clickYaw, clickPitch);
+						t.fromClick = true;
+						t.pts.add(en.getValue());
+						t.pts.add(pos);
+						tracks.put(e.getId(), t);
+						wi.remove();
+					} else {
+						en.setValue(pos);
+					}
+				}
+			}
 		}
 		Iterator<Map.Entry<Integer, Track>> it = tracks.entrySet().iterator();
 		while (it.hasNext()) {
@@ -339,7 +419,9 @@ public final class Ballistics implements ClientModInitializer {
 				Vec3d pos = new Vec3d(t.e.getX(), t.e.getY(), t.e.getZ());
 				Vec3d last = t.pts.get(t.pts.size() - 1);
 				t.still = pos.squaredDistanceTo(last) < 0.0025 ? t.still + 1 : 0;
-				t.pts.add(pos);
+				if (t.pts.size() > 1 || pos.squaredDistanceTo(last) > 1e-9) {
+					t.pts.add(pos); // (not the same spot twice on the tick it appeared)
+				}
 			}
 			if (gone || t.still >= 3 || t.pts.size() > 400) {
 				it.remove();
@@ -355,6 +437,9 @@ public final class Ballistics implements ClientModInitializer {
 		List<Vec3d> v = new ArrayList<>();
 		for (int i = 0; i + 1 < pts.size(); i++) {
 			Vec3d d = pts.get(i + 1).subtract(pts.get(i));
+			if (v.isEmpty() && d.lengthSquared() < 0.0025) {
+				continue; // hadn't started moving yet
+			}
 			if (!v.isEmpty()) {
 				Vec3d prev = v.get(v.size() - 1);
 				double hp = Math.hypot(prev.x, prev.z), hd = Math.hypot(d.x, d.z);
@@ -371,7 +456,7 @@ public final class Ballistics implements ClientModInitializer {
 		float launchYaw = (float) (Math.toDegrees(Math.atan2(v0.z, v0.x)) - 90.0);
 		float launchPitch = (float) -Math.toDegrees(Math.atan2(v0.y, Math.hypot(v0.x, v0.z)));
 		double dyaw = MathHelper.wrapDegrees(launchYaw - t.yaw), dpitch = launchPitch - t.pitch;
-		if (t.mPos == null && (Math.abs(dyaw) > 30 || Math.abs(dpitch) > 30)) {
+		if (t.mPos == null && !t.fromClick && (Math.abs(dyaw) > 30 || Math.abs(dpitch) > 30)) {
 			return; // not where you were aiming and not from your ballista: somebody else's shot
 		}
 		double num = 0, den = 0;
@@ -431,6 +516,10 @@ public final class Ballistics implements ClientModInitializer {
 			m.mRight += (ml[1] - m.mRight) * mw;
 			m.mUp += (ml[2] - m.mUp) * mw;
 			m.mShots++;
+		}
+		if (t.fromClick) {
+			shotEye = t.eye;
+			shotTick = tickCount;
 		}
 		boolean first = !t.type.equals(config.last) && m.shots == 1;
 		config.last = t.type;
