@@ -320,6 +320,13 @@ public final class CheeseBot implements ClientModInitializer {
 				.then(literal("stick").executes(ctx -> start(Phase.STICK)))
 				.then(literal("collect").executes(ctx -> start(Phase.COLLECT)))
 				.then(literal("deposit").executes(ctx -> start(Phase.DEPOSIT))));
+		root.then(literal("timer").executes(ctx -> start(Phase.CLOCK, Mode.TIMER)));
+		root.then(literal("only")
+				.then(literal("fill").executes(ctx -> start(Phase.FILL, Mode.FILL)))
+				.then(literal("clock").executes(ctx -> start(Phase.CLOCK, Mode.CLOCK)))
+				.then(literal("stick").executes(ctx -> start(Phase.STICK, Mode.STICK)))
+				.then(literal("collect").executes(ctx -> start(Phase.COLLECT, Mode.COLLECT)))
+				.then(literal("deposit").executes(ctx -> start(Phase.DEPOSIT, Mode.DEPOSIT))));
 		root.then(literal("stop").executes(ctx -> {
 			stop("Stopped.", true);
 			return 1;
@@ -524,7 +531,18 @@ public final class CheeseBot implements ClientModInitializer {
 		return 1;
 	}
 
+	/** What a run does: everything, or just part of it. */
+	enum Mode { ALL, TIMER, FILL, CLOCK, STICK, COLLECT, DEPOSIT }
+
+	static Mode mode = Mode.ALL;
+
 	private static int start(Phase from) {
+		return start(from, Mode.ALL);
+	}
+
+	private static int start(Phase from, Mode m) {
+		stop(null, true); // anything already running
+		mode = m;
 		MinecraftClient c = MinecraftClient.getInstance();
 		if (c.player == null) {
 			return 0;
@@ -585,6 +603,33 @@ public final class CheeseBot implements ClientModInitializer {
 	}
 
 	static void enter(Phase p) {
+		if (mode != Mode.ALL && phase != Phase.IDLE) {
+			boolean sticks = mode == Mode.TIMER || mode == Mode.STICK;
+			if (sticks && p == Phase.COLLECT) {
+				p = Phase.WAIT; // just the timer: no picking up between the stick rounds
+			}
+			boolean allowed = switch (mode) {
+				case TIMER -> p == Phase.CLOCK || p == Phase.WAIT || p == Phase.STICK;
+				case STICK -> p == Phase.WAIT || p == Phase.STICK;
+				case FILL -> p == Phase.FILL;
+				case CLOCK -> p == Phase.CLOCK;
+				case COLLECT -> p == Phase.COLLECT;
+				case DEPOSIT -> p == Phase.DEPOSIT;
+				default -> true;
+			};
+			if (!allowed || (sticks && p == Phase.WAIT && stickStage >= 2)) {
+				String done = switch (mode) {
+					case FILL -> "Presses filled.";
+					case CLOCK -> "Clock round done. Cow presses are ready " + fmt(config.cowWaitSeconds) + " s and sheep presses "
+							+ fmt(config.sheepWaitSeconds) + " s after the first click (/cheese only stick).";
+					case TIMER, STICK -> "Stick rounds done.";
+					case COLLECT -> "Cheese picked up.";
+					default -> "Cheese stored.";
+				};
+				stop("Done: " + done, true);
+				return;
+			}
+		}
 		phase = p;
 		step = Step.PLAN;
 		target = null;
@@ -1652,6 +1697,10 @@ public final class CheeseBot implements ClientModInitializer {
 	}
 
 	static void finishRun(MinecraftClient c) {
+		if (mode != Mode.ALL) {
+			stop("Done.", true);
+			return;
+		}
 		if (config.loop) {
 			say("Cheese stored. Starting over.", Formatting.GREEN);
 			fullPresses.clear();

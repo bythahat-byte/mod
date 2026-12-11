@@ -66,6 +66,12 @@ Have a **clock** and a **stick** somewhere in your inventory. Leave some free sl
 | `/cheese start stick` | stick rounds now (cow, then sheep), no waiting |
 | `/cheese start collect` | starts from picking up the cheese |
 | `/cheese start deposit` | only stores the cheese |
+| `/cheese timer` | only the timer part: clock round, then the stick rounds (cow at 300 s, sheep at 400 s); no filling, picking up or storing |
+| `/cheese only fill` | only fills the presses with curds, then stops |
+| `/cheese only clock` | only the clock round |
+| `/cheese only stick` | only the stick rounds, right now (no waiting) |
+| `/cheese only collect` | only picks up the cheese |
+| `/cheese only deposit` | only stores the cheese in the cellar |
 | `/cheese stop` | stops |
 | `/cheese status` | shows the current phase and how much of the wait is left |
 
