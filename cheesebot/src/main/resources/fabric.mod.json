@@ -1,0 +1,19 @@
+{
+	"schemaVersion": 1,
+	"id": "cheesebot",
+	"version": "${version}",
+	"name": "Cheese Bot",
+	"description": "Fills cheese presses with curds from chests, starts them with a clock, unlocks them with a stick after the wait, picks up the cheese and stores it in the cellar chests.",
+	"authors": ["bythahat"],
+	"license": "MIT",
+	"environment": "client",
+	"entrypoints": {
+		"client": ["dev.cheesebot.CheeseBot"]
+	},
+	"depends": {
+		"fabricloader": ">=0.17.0",
+		"minecraft": "~1.21.11",
+		"java": ">=21",
+		"fabric-api": "*"
+	}
+}

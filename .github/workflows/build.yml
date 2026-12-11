@@ -28,6 +28,7 @@ jobs:
       - run: ./gradlew -p namecraft build --stacktrace
       - run: ./gradlew -p blacksmith build --stacktrace
       - run: ./gradlew -p modupdater build --stacktrace
+      - run: ./gradlew -p cheesebot build --stacktrace
       - name: Check mixin target exists
         run: |
           jar=$(find ~/.gradle/caches .gradle -path '*minecraft*' -name '*.jar' 2>/dev/null | grep -i -E 'clientonly|merged|client' | grep -v sources | head -20)
@@ -52,6 +53,7 @@ jobs:
             namecraft/build/libs/*.jar
             blacksmith/build/libs/*.jar
             modupdater/build/libs/*.jar
+            cheesebot/build/libs/*.jar
       - name: Commit jar to download/ folder
         if: github.event_name == 'push'
         run: |
@@ -71,6 +73,7 @@ jobs:
           cp namecraft/build/libs/namecraft-*.jar download/namecraft-1.21.11.jar
           cp blacksmith/build/libs/blacksmith-*.jar download/blacksmith-1.21.11.jar
           cp modupdater/build/libs/modupdater-*.jar download/modupdater-1.21.11.jar
+          cp cheesebot/build/libs/cheesebot-*.jar download/cheesebot-1.21.11.jar
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add download/
