@@ -1085,7 +1085,25 @@ public final class CheeseBot implements ClientModInitializer {
 		act = a;
 		replans = 0;
 		Arrays.fill(work, 0);
+		if (a != Act.PICKUP && clickableFromHere(c)) {
+			// already in reach (the next chest in the same wall): no walking
+			path.clear();
+			keys(c, false, false);
+			step = Step.AIM;
+			ticks = 0;
+			return;
+		}
 		planTo(c);
+	}
+
+	/** Can you click the target from where you're standing right now? */
+	static boolean clickableFromHere(MinecraftClient c) {
+		if (target == null || !c.player.isOnGround()) {
+			return false;
+		}
+		Vec3d eye = c.player.getEyePos();
+		double reach = Math.min(config.reach, c.player.getBlockInteractionRange() - 0.2);
+		return eye.distanceTo(target.aim()) <= reach && visible(c, eye, target.aim(), target.pos());
 	}
 
 	/** Plans a path to somewhere {@link #target} can be clicked from. */
@@ -1158,6 +1176,9 @@ public final class CheeseBot implements ClientModInitializer {
 					p.closeHandledScreen();
 				}
 				int r = walk(c);
+				if (r == 1 && target != null && walkTicks % 2 == 0 && clickableFromHere(c)) {
+					r = 0; // close enough to click it already: stop here
+				}
 				if (r == 0) {
 					keys(c, false, false);
 					step = Step.AIM;
@@ -1186,7 +1207,7 @@ public final class CheeseBot implements ClientModInitializer {
 					aimTries = 0;
 				}
 				lookAt(p, aimPoint);
-				if (ticks++ < 3 || (ticks < 20 && v.x * v.x + v.z * v.z > 0.001)) {
+				if (ticks++ < 1 || (ticks < 8 && v.x * v.x + v.z * v.z > 0.004)) {
 					return; // stop moving and settle the aim
 				}
 				if (!onTarget(c)) {
@@ -1276,20 +1297,29 @@ public final class CheeseBot implements ClientModInitializer {
 			return;
 		}
 		work[0] = 1;
-		if (work[3]++ < 6) {
+		PlayerInventory inv = p.getInventory();
+		ScreenHandler handler = p.currentScreenHandler;
+		if (work[3]++ < 2) {
 			return; // let the contents arrive
 		}
+		if (take && work[5] == 0 && work[3] < 10) {
+			boolean any = false;
+			for (Slot sl : handler.slots) {
+				if (sl.inventory != inv && sl.hasStack()) {
+					any = true;
+					break;
+				}
+			}
+			if (!any) {
+				return; // nothing shown yet: wait a little longer before calling it empty
+			}
+		}
 		if (work[7] > 0) {
-			if (++work[7] > 6) {
+			if (++work[7] > 3) {
 				finishContainer(c, take);
 			}
 			return;
 		}
-		if (phaseTicks % 2 != 0) {
-			return; // one shift-click every other tick so the server keeps up
-		}
-		PlayerInventory inv = p.getInventory();
-		ScreenHandler handler = p.currentScreenHandler;
 		Predicate<ItemStack> m = matcher();
 		while (work[4] < handler.slots.size()) {
 			Slot slot = handler.slots.get(work[4]++);
@@ -1302,10 +1332,6 @@ public final class CheeseBot implements ClientModInitializer {
 			}
 			c.interactionManager.clickSlot(handler.syncId, slot.id, 0, SlotActionType.QUICK_MOVE, p);
 			work[5]++;
-			return;
-		}
-		if (take && work[5] == 0 && work[6]++ < 20 && hasRoom(inv, m)) {
-			work[4] = 0; // nothing found yet: the contents may still be on the way, look again
 			return;
 		}
 		work[7] = 1; // done clicking: wait a moment, then check what happened
