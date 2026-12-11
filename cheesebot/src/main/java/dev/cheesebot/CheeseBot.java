@@ -132,8 +132,10 @@ public final class CheeseBot implements ClientModInitializer {
 		/** Look-down angle when clicking presses from the aisle (degrees). */
 		public double pressPitch = 12;
 		/** Boxes the curd chests are in: x1 y1 z1 x2 y2 z2. */
-		public int[] cowChestBox = {113930, 53, 26059, 113947, 66, 26064};
-		public int[] sheepChestBox = {113920, 53, 26059, 113929, 66, 26064};
+		public int[] cowChestBox = {113930, 52, 26059, 113949, 72, 26080};
+		public int[] sheepChestBox = {113916, 52, 26059, 113929, 72, 26080};
+		/** Bumped when the default boxes change, so old saved boxes get replaced. */
+		public int layoutVersion;
 		/** Around here, chests with a "cheese cellar" sign on them. */
 		public int[] cellarCenter = {113947, 55, 26057};
 		public int cellarRadius = 14;
@@ -181,6 +183,20 @@ public final class CheeseBot implements ClientModInitializer {
 		} catch (Exception e) {
 			System.err.println("[Cheese Bot] couldn't read config: " + e);
 		}
+		if (config.layoutVersion < 2) {
+			// the old chest boxes stopped short of the curd walls: use the new ones and look again
+			Config d = new Config();
+			config.cowChestBox = d.cowChestBox;
+			config.sheepChestBox = d.sheepChestBox;
+			if (config.cowChests != null) {
+				config.cowChests.removeIf(x -> x.auto);
+			}
+			if (config.sheepChests != null) {
+				config.sheepChests.removeIf(x -> x.auto);
+			}
+			config.layoutVersion = 2;
+			save();
+		}
 		for (String k : KINDS) {
 			if (list(k) == null) {
 				switch (k) {
@@ -215,6 +231,8 @@ public final class CheeseBot implements ClientModInitializer {
 	static Act act;
 	/** Filling: false = cow, true = sheep. */
 	static boolean sheepTurn;
+	/** The press being filled: stays the same until it's full. */
+	static Spot currentPress;
 	static Spot target;
 	static ItemEntity targetItem;
 	static final Set<Spot> fullPresses = new HashSet<>();
@@ -527,6 +545,7 @@ public final class CheeseBot implements ClientModInitializer {
 			say("No cheese cellar chests added yet (/cheese add cellar); it'll stop after picking up the cheese.", Formatting.YELLOW);
 		}
 		fullPresses.clear();
+		currentPress = null;
 		emptyChests.clear();
 		fullCellar.clear();
 		skipped.clear();
@@ -901,9 +920,15 @@ public final class CheeseBot implements ClientModInitializer {
 				continue;
 			}
 			Direction f = st.get(ChestBlock.FACING);
+			if (f != Direction.NORTH) {
+				continue; // the curd walls face north, into the room
+			}
 			BlockPos front = p.offset(f);
 			if (!w.getBlockState(front).getCollisionShape(w, front).isEmpty()) {
 				continue; // buried behind something
+			}
+			if (reservedSign(w, p.toImmutable()) || (otherHalf(st, p) != null && reservedSign(w, otherHalf(st, p.toImmutable())))) {
+				continue; // "reserved / for trade, don't take"
 			}
 			BlockPos ip = p.toImmutable();
 			have.add(ip);
@@ -917,6 +942,23 @@ public final class CheeseBot implements ClientModInitializer {
 			out.add(s);
 		}
 		return out;
+	}
+
+	/** A sign on this chest saying it's reserved / for a trade / not to take from it. */
+	static boolean reservedSign(ClientWorld w, BlockPos chest) {
+		for (Direction d : Direction.values()) {
+			if (w.getBlockEntity(chest.offset(d)) instanceof net.minecraft.block.entity.SignBlockEntity sign) {
+				StringBuilder text = new StringBuilder();
+				for (Text t : sign.getFrontText().getMessages(false)) {
+					text.append(t.getString()).append(' ');
+				}
+				String l = text.toString().toLowerCase(Locale.ROOT);
+				if (l.contains("reserved") || l.contains("trad") || l.contains("dont take") || l.contains("don't take")) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/** Chests with a "cheese cellar" sign on them near the cellar, left (north) ones first, low ones first. */
@@ -986,6 +1028,7 @@ public final class CheeseBot implements ClientModInitializer {
 				}
 				if (!sheepTurn) {
 					sheepTurn = true;
+					currentPress = null;
 					return;
 				}
 				say("Presses filled. Starting the clock round.", Formatting.GREEN);
@@ -993,7 +1036,10 @@ public final class CheeseBot implements ClientModInitializer {
 				return;
 			}
 			if (count(inv, m) > 0) {
-				go(c, nearest(c, openPresses), Act.PUT);
+				// keep filling the same press until it's full, then the next nearest
+				Spot p = currentPress != null && openPresses.contains(currentPress) ? currentPress : nearest(c, openPresses);
+				currentPress = p;
+				go(c, p, Act.PUT);
 			} else {
 				List<Spot> left = new ArrayList<>();
 				for (Spot s : chests) {
@@ -1271,6 +1317,7 @@ public final class CheeseBot implements ClientModInitializer {
 			case PUT -> {
 				if (inInv > 0) {
 					fullPresses.add(target); // it took what it could, the rest is still on you
+					currentPress = null;
 				}
 			}
 			case STORE -> {
@@ -1485,6 +1532,7 @@ public final class CheeseBot implements ClientModInitializer {
 		if (config.loop) {
 			say("Cheese stored. Starting over.", Formatting.GREEN);
 			fullPresses.clear();
+			currentPress = null;
 			emptyChests.clear();
 			fullCellar.clear();
 			skipped.clear();

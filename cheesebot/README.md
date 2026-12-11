@@ -18,8 +18,9 @@ You don't need the `;` autoclicker for this. The bot right-clicks every tick by 
 
 - **Cow presses:** the press block at x 113932–113948, clicked from the four aisles (z ≈ 26050, 26052.7, 26054.7, 26056.7) facing south.
 - **Sheep presses:** the press block at x 113922–113928, clicked from the same aisles.
-- **Cow curd chests:** the chest wall south of x ≈ 113938, z ≈ 26058.
-- **Sheep curd chests:** the chest wall south of x ≈ 113925, z ≈ 26058.
+- **Cow curd chests:** every north-facing chest you can click, south of z 26058, at x 113930–113949.
+- **Sheep curd chests:** the same, at x 113916–113929.
+- Chests with a "reserved" or "trade" sign on them are left alone.
 - **Cheese cellar:** every chest with a "Cheese Cellar" sign near 113947 55 26057. The left (north) ones are filled first.
 
 Be in the press room when you run it. To look again, run `/cheese scan`. It says how many of each it found; send me that line if a number looks wrong.
@@ -81,6 +82,7 @@ Have a **clock** and a **stick** somewhere in your inventory. Leave some free sl
 
 ## Notes
 
+- It fills one press until it's full before moving to the next.
 - A press counts as full when it won't take all the curds you're carrying.
 - A curd chest counts as empty when it has no curds of that kind left.
 - When the bot can't reach something, it says "Skipped x y z" and carries on.
