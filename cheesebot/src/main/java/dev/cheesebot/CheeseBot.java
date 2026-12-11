@@ -545,6 +545,7 @@ public final class CheeseBot implements ClientModInitializer {
 			say("No cheese cellar chests added yet (/cheese add cellar); it'll stop after picking up the cheese.", Formatting.YELLOW);
 		}
 		fullPresses.clear();
+		putTries.clear();
 		currentPress = null;
 		emptyChests.clear();
 		fullCellar.clear();
@@ -1180,9 +1181,27 @@ public final class CheeseBot implements ClientModInitializer {
 					ticks = 0;
 					return;
 				}
-				lookAt(p, target.aim());
+				if (ticks == 0) {
+					aimPoint = target.aim();
+					aimTries = 0;
+				}
+				lookAt(p, aimPoint);
 				if (ticks++ < 3 || (ticks < 20 && v.x * v.x + v.z * v.z > 0.001)) {
 					return; // stop moving and settle the aim
+				}
+				if (!onTarget(c)) {
+					// the crosshair is on something else (the next press, a sign...): try other points on it
+					List<Vec3d> cands = aimCandidates(c);
+					if (aimTries >= cands.size() * 2) {
+						if (++replans > 3) {
+							failTarget(c, "can't get the crosshair on it");
+						} else {
+							planTo(c);
+						}
+						return;
+					}
+					aimPoint = cands.get(aimTries++ % cands.size());
+					return;
 				}
 				if (act == Act.CLICK) {
 					clicksLeft = Math.max(1, (int) Math.round(config.clickSeconds * 20));
@@ -1212,7 +1231,7 @@ public final class CheeseBot implements ClientModInitializer {
 		if (containerOpen(c)) {
 			p.closeHandledScreen(); // clicked it without the tool: that just opens it
 		}
-		lookAt(p, target.aim());
+		lookAt(p, aimPoint);
 		if (firstClickAt == 0 && phase == Phase.CLOCK) {
 			firstClickAt = System.currentTimeMillis();
 		}
@@ -1240,7 +1259,7 @@ public final class CheeseBot implements ClientModInitializer {
 					failTarget(c, "it didn't open after 3 tries");
 					return;
 				}
-				lookAt(p, target.aim());
+				lookAt(p, aimPoint);
 				HitResult h = c.crosshairTarget;
 				if (h == null || h.getType() == HitResult.Type.MISS) {
 					if (++work[6] > 20) {
@@ -1292,6 +1311,56 @@ public final class CheeseBot implements ClientModInitializer {
 		work[7] = 1; // done clicking: wait a moment, then check what happened
 	}
 
+	static int aimTries;
+	static final Map<Spot, Integer> putTries = new HashMap<>();
+
+	/** Is the crosshair on the target (or the other half of its double chest)? */
+	static boolean onTarget(MinecraftClient c) {
+		HitResult h = c.crosshairTarget;
+		if (h instanceof EntityHitResult && h.getType() == HitResult.Type.ENTITY) {
+			return true; // a press made of an entity
+		}
+		if (!(h instanceof BlockHitResult b) || h.getType() != HitResult.Type.BLOCK) {
+			return false;
+		}
+		BlockPos pos = target.pos();
+		if (b.getBlockPos().equals(pos)) {
+			return true;
+		}
+		BlockPos other = otherHalf(c.world.getBlockState(pos), pos);
+		return other != null && b.getBlockPos().equals(other);
+	}
+
+	/** Other points on the target to aim at: its middle, the point nearest you, and spots across its faces. */
+	static List<Vec3d> aimCandidates(MinecraftClient c) {
+		BlockPos pos = target.pos();
+		BlockState st = c.world.getBlockState(pos);
+		Box box;
+		try {
+			box = st.getOutlineShape(c.world, pos).getBoundingBox().offset(pos);
+		} catch (Exception e) {
+			box = new Box(pos);
+		}
+		Vec3d eye = c.player.getEyePos();
+		Vec3d mid = box.getCenter();
+		List<Vec3d> out = new ArrayList<>();
+		Vec3d near = new Vec3d(Math.max(box.minX, Math.min(box.maxX, eye.x)), Math.max(box.minY, Math.min(box.maxY, eye.y)), Math.max(box.minZ, Math.min(box.maxZ, eye.z)));
+		out.add(near.add(mid.subtract(near).multiply(0.1)));
+		out.add(mid);
+		for (double fy : new double[] {0.5, 0.2, 0.8}) {
+			for (double fh : new double[] {0.5, 0.2, 0.8}) {
+				double y = box.minY + (box.maxY - box.minY) * fy;
+				double x = box.minX + (box.maxX - box.minX) * fh;
+				double z = box.minZ + (box.maxZ - box.minZ) * fh;
+				// on the face that points at you
+				double fx = eye.x < box.minX ? box.minX + 0.02 : eye.x > box.maxX ? box.maxX - 0.02 : x;
+				double fz = eye.z < box.minZ ? box.minZ + 0.02 : eye.z > box.maxZ ? box.maxZ - 0.02 : z;
+				out.add(new Vec3d(fx, y, fz));
+			}
+		}
+		return out;
+	}
+
 	static Predicate<ItemStack> matcher() {
 		return act == Act.STORE ? cheese() : curds(sheepTurn);
 	}
@@ -1301,10 +1370,19 @@ public final class CheeseBot implements ClientModInitializer {
 		Predicate<ItemStack> m = matcher();
 		PlayerInventory inv = p.getInventory();
 		int leftInContainer = 0;
-		if (containerOpen(c)) {
+		boolean wasOpen = containerOpen(c);
+		boolean room = false; // the press / chest still has space for more
+		if (wasOpen) {
 			for (Slot s : p.currentScreenHandler.slots) {
-				if (s.inventory != inv && s.hasStack() && m.test(s.getStack())) {
+				if (s.inventory == inv) {
+					continue;
+				}
+				if (s.hasStack() && m.test(s.getStack())) {
 					leftInContainer += s.getStack().getCount();
+				}
+				ItemStack st = s.getStack();
+				if (st.isEmpty() || (m.test(st) && st.getCount() < st.getMaxCount())) {
+					room = true;
 				}
 			}
 			p.closeHandledScreen();
@@ -1321,10 +1399,23 @@ public final class CheeseBot implements ClientModInitializer {
 				}
 			}
 			case PUT -> {
-				if (inInv > 0) {
-					fullPresses.add(target); // it took what it could, the rest is still on you
+				if (!wasOpen) {
+					// closed before we could look: try this press again (but not forever)
+					if (putTries.merge(target, 1, Integer::sum) >= 4) {
+						fullPresses.add(target);
+						currentPress = null;
+					}
+				} else if (!room) {
+					fullPresses.add(target); // no space left in it
 					currentPress = null;
+				} else if (inInv > 0 && work[5] == 0) {
+					// it has space but nothing went in: count it, so it doesn't loop on a press that won't take curds
+					if (putTries.merge(target, 1, Integer::sum) >= 3) {
+						fullPresses.add(target);
+						currentPress = null;
+					}
 				}
+				// otherwise it still has space: come back with more curds
 			}
 			case STORE -> {
 				if (inInv > 0) {
@@ -1538,6 +1629,7 @@ public final class CheeseBot implements ClientModInitializer {
 		if (config.loop) {
 			say("Cheese stored. Starting over.", Formatting.GREEN);
 			fullPresses.clear();
+			putTries.clear();
 			currentPress = null;
 			emptyChests.clear();
 			fullCellar.clear();
