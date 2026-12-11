@@ -18,7 +18,7 @@ You don't need the `;` autoclicker for this. The bot right-clicks every tick by 
 
 - **Cow presses:** the press block at x 113932–113948, clicked from the four aisles (z ≈ 26050, 26052.7, 26054.7, 26056.7) facing south.
 - **Sheep presses:** the press block at x 113922–113928, clicked from the same aisles.
-- **Cow curd chests:** every north-facing chest you can click, south of z 26058, at x 113930–113949.
+- **Cow curd chests:** every chest (any way round) with a side you can click, south of z 26058, at x 113930–113949.
 - **Sheep curd chests:** the same, at x 113916–113929.
 - Chests with a "reserved" or "trade" sign on them are left alone.
 - **Cheese cellar:** every chest with a "Cheese Cellar" sign near 113947 55 26057. The left (north) ones are filled first.

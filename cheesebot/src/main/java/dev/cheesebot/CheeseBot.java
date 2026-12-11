@@ -183,7 +183,7 @@ public final class CheeseBot implements ClientModInitializer {
 		} catch (Exception e) {
 			System.err.println("[Cheese Bot] couldn't read config: " + e);
 		}
-		if (config.layoutVersion < 2) {
+		if (config.layoutVersion < 3) {
 			// the old chest boxes stopped short of the curd walls: use the new ones and look again
 			Config d = new Config();
 			config.cowChestBox = d.cowChestBox;
@@ -194,7 +194,7 @@ public final class CheeseBot implements ClientModInitializer {
 			if (config.sheepChests != null) {
 				config.sheepChests.removeIf(x -> x.auto);
 			}
-			config.layoutVersion = 2;
+			config.layoutVersion = 3;
 			save();
 		}
 		for (String k : KINDS) {
@@ -920,12 +920,17 @@ public final class CheeseBot implements ClientModInitializer {
 				continue;
 			}
 			Direction f = st.get(ChestBlock.FACING);
-			if (f != Direction.NORTH) {
-				continue; // the curd walls face north, into the room
+			// any way round (the curd chests are sideways): it just needs a side you can click
+			Direction open = null;
+			for (Direction d : new Direction[] {Direction.NORTH, f, Direction.EAST, Direction.WEST, Direction.SOUTH, Direction.UP}) {
+				BlockPos n = p.offset(d);
+				if (w.getBlockState(n).getCollisionShape(w, n).isEmpty()) {
+					open = d;
+					break;
+				}
 			}
-			BlockPos front = p.offset(f);
-			if (!w.getBlockState(front).getCollisionShape(w, front).isEmpty()) {
-				continue; // buried behind something
+			if (open == null) {
+				continue; // buried behind other blocks
 			}
 			if (reservedSign(w, p.toImmutable()) || (otherHalf(st, p) != null && reservedSign(w, otherHalf(st, p.toImmutable())))) {
 				continue; // "reserved / for trade, don't take"
@@ -936,7 +941,8 @@ public final class CheeseBot implements ClientModInitializer {
 			if (other != null) {
 				have.add(other);
 			}
-			Vec3d aim = Vec3d.ofCenter(ip).add(f.getOffsetX() * 0.46, -0.06, f.getOffsetZ() * 0.46);
+			Vec3d aim = open == Direction.UP ? Vec3d.ofCenter(ip).add(0, 0.38, 0)
+					: Vec3d.ofCenter(ip).add(open.getOffsetX() * 0.46, -0.06, open.getOffsetZ() * 0.46);
 			Spot s = new Spot(ip, aim);
 			s.auto = true;
 			out.add(s);
