@@ -267,7 +267,7 @@ public final class Anvil {
 			set("cauldron", hit.getBlockPos(), hit.getPos());
 		} else if (s.getBlock() instanceof ChestBlock || s.getBlock() instanceof BarrelBlock) {
 			set("chest", hit.getBlockPos(), hit.getPos());
-		} else if (Blacksmith.tongsLike(held) && Blacksmith.count(held) > 0) {
+		} else if (Blacksmith.tongsLike(held) && metalIn(held) > 0) {
 			set("anvil", hit.getBlockPos(), hit.getPos()); // the anvil is what you right-click with metal in your tongs
 		}
 	}
@@ -487,8 +487,35 @@ public final class Anvil {
 		return true;
 	}
 
+	/** Plain tongs (not crucible tongs), going by the name only. */
+	static boolean plainTongs(ItemStack s) {
+		return Blacksmith.tongsLike(s) && !lower(s).contains("crucible");
+	}
+
+	/** How much metal the tongs hold: "(Cast Iron x64)" in the name, or "x64" anywhere in the name or lore. */
+	static int metalIn(ItemStack s) {
+		int n = Blacksmith.count(s);
+		if (n > 0) {
+			return n;
+		}
+		java.util.regex.Matcher m = java.util.regex.Pattern.compile("x\\s*(\\d+)").matcher(lower(s));
+		if (m.find()) {
+			return Integer.parseInt(m.group(1));
+		}
+		net.minecraft.component.type.LoreComponent lore = s.get(net.minecraft.component.DataComponentTypes.LORE);
+		if (lore != null) {
+			for (Text t : lore.lines()) {
+				m = java.util.regex.Pattern.compile("x\\s*(\\d+)").matcher(t.getString().toLowerCase(Locale.ROOT));
+				if (m.find()) {
+					return Integer.parseInt(m.group(1));
+				}
+			}
+		}
+		return 0;
+	}
+
 	static boolean hasMetal(ItemStack s) {
-		return Blacksmith.isTongs(s) && Blacksmith.count(s) >= config.metalPer;
+		return plainTongs(s) && metalIn(s) >= config.metalPer;
 	}
 
 	static boolean isMade(ItemStack s) {
@@ -547,7 +574,15 @@ public final class Anvil {
 							go(St.STORE_WALK);
 							return;
 						}
-						stop("Done: no tongs with " + config.metalPer + "+ metal left (" + made + " made).");
+						StringBuilder seen = new StringBuilder();
+						for (int i = 0; i < 36; i++) {
+							ItemStack t = inv.getStack(i);
+							if (Blacksmith.tongsLike(t)) {
+								seen.append(seen.length() == 0 ? "" : ", ").append(Blacksmith.name(t)).append(" = ").append(metalIn(t));
+							}
+						}
+						stop("Done: no tongs with " + config.metalPer + "+ metal left (" + made + " made). Tongs I see: "
+								+ (seen.length() == 0 ? "none" : seen));
 						return;
 					}
 					return;
@@ -656,7 +691,7 @@ public final class Anvil {
 			}
 			case GAME -> tickGame(c);
 			case PICKUP -> {
-				if (ticks == 2 && !holdItem(c, s -> Blacksmith.isTongs(s) && Blacksmith.count(s) == 0)) {
+				if (ticks == 2 && !holdItem(c, s -> plainTongs(s) && metalIn(s) == 0)) {
 					stop("Stopped: you need an empty pair of tongs to pick it up.");
 					return;
 				}
