@@ -123,6 +123,8 @@ public final class Blacksmith implements ClientModInitializer {
 		/** Top a furnace's raw iron / coal back up when it has fewer than this. */
 		int topUpBelow = 40;
 		double reach = 3.2;
+		/** Ticks between clicks in the furnace menu (20 = 1 second). */
+		int clickDelay = 20;
 	}
 
 	private static Config config = new Config();
@@ -593,6 +595,17 @@ public final class Blacksmith implements ClientModInitializer {
 
 	/** The coal slot: the one right below the raw iron slot. Falls back to the learned one. */
 	static int coalSlot(ScreenHandler h) {
+		int size = h.slots.size() - 36;
+		for (int i = 0; i < size; i++) {
+			if (i != config.oreSlot && isItem(h.getSlot(i).getStack(), config.fuelItem)) {
+				if (config.fuelSlot != i) {
+					dbg("coal slot is " + i + " (it already has coal in it)");
+					config.fuelSlot = i;
+					save();
+				}
+				return i; // the furnace already has coal there
+			}
+		}
 		int below = slotBelow(h, config.oreSlot);
 		if (below >= 0 && !isBar(h.getSlot(below).getStack()) && !isFillSlot(h.getSlot(below).getStack())) {
 			if (config.fuelSlot != below) {
@@ -685,6 +698,11 @@ public final class Blacksmith implements ClientModInitializer {
 	static void release(MinecraftClient c) {
 		c.options.forwardKey.setPressed(false);
 		c.options.jumpKey.setPressed(false);
+	}
+
+	/** Ticks to wait between clicks in the furnace menu (the server drops clicks that come too fast). */
+	private static int menuWait() {
+		return Math.max(2, config.clickDelay) + human(0, 4);
 	}
 
 	private static int human(int min, int max) {
@@ -1101,10 +1119,10 @@ public final class Blacksmith implements ClientModInitializer {
 
 	private static void tickService(MinecraftClient c) {
 		Furnace f = curFurnace;
-		if (stage >= 2 && stage <= 5 && now() - visitStart > 20000) {
+		if (stage >= 2 && stage <= 5 && now() - visitStart > 30000 + 1500L * config.clickDelay) {
 			// something keeps bouncing back (the server refusing a slot): give up on this furnace for a bit
 			ScreenHandler h = openHandler(c);
-			if (h != null && !h.getCursorStack().isEmpty() && now() - visitStart < 22000 && stow(c, h, false)) {
+			if (h != null && !h.getCursorStack().isEmpty() && now() - visitStart < 32000 + 1500L * config.clickDelay && stow(c, h, false)) {
 				wait = 4;
 				return;
 			}
@@ -1182,7 +1200,7 @@ public final class Blacksmith implements ClientModInitializer {
 						fail("No room in your inventory.");
 						return;
 					}
-					wait = human(3, 6);
+					wait = menuWait();
 					return;
 				}
 				int size = h.slots.size() - 36;
@@ -1198,7 +1216,7 @@ public final class Blacksmith implements ClientModInitializer {
 								save();
 							}
 							click(c, h, i, 0, SlotActionType.PICKUP);
-							wait = human(4, 7);
+							wait = menuWait();
 							return;
 						}
 					}
@@ -1217,7 +1235,7 @@ public final class Blacksmith implements ClientModInitializer {
 				ItemStack cur = h.getCursorStack();
 				if (!cur.isEmpty() && !(isCrucible(cur) && count(cur) == 0)) {
 					stow(c, h, true);
-					wait = human(3, 6);
+					wait = menuWait();
 					return;
 				}
 				List<Integer> slots = crucibleSlots(h);
@@ -1232,7 +1250,7 @@ public final class Blacksmith implements ClientModInitializer {
 				if (free < 0 || fillClicks >= 6 || (cur.isEmpty() && empties <= 0)) {
 					if (!cur.isEmpty()) {
 						stow(c, h, true);
-						wait = human(3, 6);
+						wait = menuWait();
 						return;
 					}
 					if (fillClicks == 0 && passes == 0) {
@@ -1254,14 +1272,14 @@ public final class Blacksmith implements ClientModInitializer {
 						return;
 					}
 					click(c, h, from, 0, SlotActionType.PICKUP);
-					wait = human(3, 6);
+					wait = menuWait();
 					return;
 				}
 				dbg("putting empty crucible tongs in slot " + free);
 				fillClicks++;
 				refused.add(free); // if the server refuses it, don't keep trying this slot
 				click(c, h, free, 0, SlotActionType.PICKUP);
-				wait = human(4, 7);
+				wait = menuWait();
 			}
 			case 4 -> {
 				// 3. click "Fill Crucible Tongs" (bottom right) if there are crucible tongs waiting in the slots
@@ -1272,7 +1290,7 @@ public final class Blacksmith implements ClientModInitializer {
 				}
 				if (!h.getCursorStack().isEmpty()) {
 					stow(c, h, true);
-					wait = human(3, 6);
+					wait = menuWait();
 					return;
 				}
 				boolean waiting = false;
@@ -1287,7 +1305,7 @@ public final class Blacksmith implements ClientModInitializer {
 					click(c, h, button, 0, SlotActionType.PICKUP);
 					stage = 2; // take any that filled straight away
 					passes++;
-					wait = human(10, 14);
+					wait = menuWait() + human(10, 14);
 					return;
 				}
 				if (waiting && button < 0 && !fillPressed) {
@@ -1305,15 +1323,15 @@ public final class Blacksmith implements ClientModInitializer {
 					return;
 				}
 				int coal = coalSlot(h);
-				if (topUpClicks < 8 && (topUp(c, h, config.oreSlot, config.oreItem) || topUp(c, h, coal, config.fuelItem))) {
+				if (topUpClicks < 12 && (topUp(c, h, config.oreSlot, config.oreItem) || topUp(c, h, coal, config.fuelItem))) {
 					topUpClicks++; // a full furnace refuses more, so don't keep trying forever
-					dbg("top-up click " + topUpClicks + " (raw iron slot " + config.oreSlot + ", coal slot " + coal + "), cursor now " + name(h.getCursorStack()));
-					wait = human(3, 6);
+					dbg("top-up click " + topUpClicks + " (raw iron slot " + config.oreSlot + ", coal slot " + coal + " has " + (coal < 0 ? "?" : name(h.getSlot(coal).getStack()) + " x" + h.getSlot(coal).getStack().getCount()) + "), cursor now " + name(h.getCursorStack()) + " x" + h.getCursorStack().getCount());
+					wait = menuWait();
 					return;
 				}
 				if (!h.getCursorStack().isEmpty()) {
 					stow(c, h, false);
-					wait = human(3, 6);
+					wait = menuWait();
 					return;
 				}
 				int heldNow = cruciblesHeld(h);
@@ -1672,8 +1690,8 @@ public final class Blacksmith implements ClientModInitializer {
 		src.sendFeedback(Text.literal(String.format(Locale.ROOT, "  furnace slots: raw iron %s, coal %s; crucible tongs are %s",
 				config.oreSlot < 0 ? "?" : config.oreSlot, config.fuelSlot < 0 ? "?" : config.fuelSlot,
 				config.crucibleId == null ? "minecraft:iron_hoe (default)" : config.crucibleId)).formatted(Formatting.WHITE));
-		src.sendFeedback(Text.literal(String.format(Locale.ROOT, "  wait %ds, cool %ds, tongs full at x%d", config.waitSeconds, config.coolSeconds, config.target)).formatted(Formatting.WHITE));
-		src.sendFeedback(Text.literal("  /smith learn | learn stop | start | stop | set chest | add furnace | add mold | molds scan | clear molds | clear furnaces | wait <s> | cool <s> | target <n>").formatted(Formatting.DARK_GRAY));
+		src.sendFeedback(Text.literal(String.format(Locale.ROOT, "  wait %ds, cool %ds, tongs full at x%d, menu click delay %d ticks", config.waitSeconds, config.coolSeconds, config.target, config.clickDelay)).formatted(Formatting.WHITE));
+		src.sendFeedback(Text.literal("  /smith learn | learn stop | start | stop | set chest | add furnace | add mold | molds scan | clear molds | clear furnaces | wait <s> | cool <s> | target <n> | delay <ticks> | debug").formatted(Formatting.DARK_GRAY));
 		return 1;
 	}
 
@@ -1959,6 +1977,12 @@ public final class Blacksmith implements ClientModInitializer {
 					config.waitSeconds = IntegerArgumentType.getInteger(ctx, "seconds");
 					save();
 					return status(ctx.getSource());
+				})))
+				.then(literal("delay").then(argument("ticks", IntegerArgumentType.integer(2, 100)).executes(ctx -> {
+					config.clickDelay = IntegerArgumentType.getInteger(ctx, "ticks");
+					save();
+					say("Furnace menu clicks are now " + config.clickDelay + " ticks apart (20 = 1 second).", Formatting.YELLOW);
+					return 1;
 				})))
 				.then(literal("cool").then(argument("seconds", IntegerArgumentType.integer(0, 600)).executes(ctx -> {
 					config.coolSeconds = IntegerArgumentType.getInteger(ctx, "seconds");
