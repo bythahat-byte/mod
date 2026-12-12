@@ -211,6 +211,70 @@ public final class Anvil {
 		return s.isEmpty() ? "" : Blacksmith.name(s).toLowerCase(Locale.ROOT);
 	}
 
+	/** Name plus lore, lower case. */
+	static String fullText(ItemStack s) {
+		if (s.isEmpty()) {
+			return "";
+		}
+		StringBuilder b = new StringBuilder(lower(s));
+		net.minecraft.component.type.LoreComponent lore = s.get(net.minecraft.component.DataComponentTypes.LORE);
+		if (lore != null) {
+			for (Text t : lore.lines()) {
+				b.append('\n').append(t.getString().toLowerCase(Locale.ROOT));
+			}
+		}
+		return b.toString();
+	}
+
+	/** The slot to click in the Item Hopper: by name first, then by lore; menu slots before your own. */
+	static Slot hopperSlot(MinecraftClient c) {
+		ScreenHandler h = c.player.currentScreenHandler;
+		PlayerInventory inv = c.player.getInventory();
+		for (int pass = 0; pass < 4; pass++) {
+			for (Slot s : h.slots) {
+				if (!s.hasStack() || (s.inventory == inv) != (pass >= 2)) {
+					continue;
+				}
+				String t = pass % 2 == 0 ? lower(s.getStack()) : fullText(s.getStack());
+				if (t.contains(config.hopper)) {
+					return s;
+				}
+			}
+		}
+		return null;
+	}
+
+	/** True when the open screen is the Item Hopper. */
+	static boolean inHopper(MinecraftClient c) {
+		if (!screenOpen(c)) {
+			return false;
+		}
+		if (title(c).contains("hopper") || c.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HopperScreen) {
+			return true;
+		}
+		ScreenHandler h = c.player.currentScreenHandler;
+		for (Slot s : h.slots) {
+			if (s.inventory != c.player.getInventory() && s.hasStack() && lower(s.getStack()).contains(config.hopper)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Names of what's in the open menu, for when something can't be found. */
+	static String menuItems(MinecraftClient c) {
+		StringBuilder b = new StringBuilder();
+		for (Slot s : c.player.currentScreenHandler.slots) {
+			if (s.inventory != c.player.getInventory() && s.hasStack()) {
+				String n = Blacksmith.name(s.getStack());
+				if (!n.isBlank() && b.indexOf(n) < 0) {
+					b.append(b.length() == 0 ? "" : ", ").append(n);
+				}
+			}
+		}
+		return b.length() == 0 ? "nothing" : b.toString();
+	}
+
 	static BlockPos pos(int[] a) {
 		return a == null ? null : new BlockPos(a[0], a[1], a[2]);
 	}
@@ -612,7 +676,7 @@ public final class Anvil {
 					return;
 				}
 				if (screenOpen(c) && ticks > 3) {
-					go(title(c).contains("hopper") ? St.HOPPER : St.MENU_TAB);
+					go(inHopper(c) ? St.HOPPER : St.MENU_TAB);
 					return;
 				}
 				if (ticks > 40) {
@@ -631,13 +695,17 @@ public final class Anvil {
 				if (ticks < 6) {
 					return; // let the menu fill in
 				}
+				if (inHopper(c)) {
+					go(St.HOPPER);
+					return;
+				}
 				if (clickNamed(c, config.item)) {
 					go(St.MENU_ITEM); // already on the right page
 					ticks = 100;
 					return;
 				}
 				if (ticks == 6 && !clickNamed(c, config.tab)) {
-					stop("Stopped: no \"" + config.tab + "\" tab in the anvil menu (/anvil set tab <name>).");
+					stop("Stopped: no \"" + config.tab + "\" tab in the anvil menu. It has: " + menuItems(c) + " (/anvil set tab <name>)");
 					return;
 				}
 				if (ticks > 14) {
@@ -649,13 +717,13 @@ public final class Anvil {
 					go(St.START_HIT); // it closed by itself: the metal is on the anvil
 					return;
 				}
-				if (title(c).contains("hopper")) {
+				if (inHopper(c)) {
 					go(St.HOPPER);
 					return;
 				}
 				if (ticks == 2 || ticks == 101) {
 					if (!clickNamed(c, config.item)) {
-						stop("Stopped: no \"" + config.item + "\" in the anvil menu (/anvil set item <name>).");
+						stop("Stopped: no \"" + config.item + "\" in the anvil menu. It has: " + menuItems(c) + " (/anvil set item <name>)");
 					}
 					return;
 				}
@@ -668,14 +736,21 @@ public final class Anvil {
 					go(St.START_HIT);
 					return;
 				}
-				if (ticks == 5) {
-					if (!clickNamed(c, config.hopper)) {
-						say("No \"" + config.hopper + "\" in the Item Hopper, closing it.", Formatting.YELLOW);
-						p.closeHandledScreen();
+				if (ticks == 6 || ticks == 26) {
+					Slot m = hopperSlot(c);
+					if (m == null) {
+						if (ticks == 26) {
+							say("Clicked \"" + config.hopper + "\" in the Item Hopper.", Formatting.GRAY);
+							return; // it's gone, so the first click worked
+						}
+						stop("Stopped: no \"" + config.hopper + "\" in the Item Hopper. It has: " + menuItems(c)
+								+ " (/anvil set hammer <name>)");
+						return;
 					}
+					Blacksmith.click(c, p.currentScreenHandler, m.id, 0, SlotActionType.PICKUP);
 					return;
 				}
-				if (ticks > 40) {
+				if (ticks > 60) {
 					p.closeHandledScreen();
 					go(St.START_HIT);
 				}
