@@ -103,13 +103,15 @@ public final class Anvil {
 	static int clickedAt = -1;
 	static long lastSeenBullseye;
 	static Vec3d lastHitAt;
-	/** Bullseyes (entity ids) hit this round, so none gets clicked twice. A new one in the same spot is a new entity. */
-	static final java.util.Set<Integer> hitIds = new java.util.HashSet<>();
+	/** Bullseye entities hit this round and where they were when hit. The server may move the same entity to the
+	 * next spot, so it only counts as already hit while it's still where it was hit. */
+	static final java.util.Map<Integer, Vec3d> hitIds = new java.util.HashMap<>();
 	static int pendingId = -1;
 
 	static boolean wasHit(Seen s) {
 		if (s.id() >= 0) {
-			return hitIds.contains(s.id());
+			Vec3d at = hitIds.get(s.id());
+			return at != null && at.distanceTo(s.pos()) < 0.3;
 		}
 		// particles have no id: skip the spot just hit for a moment
 		return lastHitAt != null && tick - lastHitTick < 14 && s.pos().distanceTo(lastHitAt) < 0.2;
@@ -974,7 +976,7 @@ public final class Anvil {
 				KeyBinding.onKeyPressed(InputUtil.fromTranslationKey(c.options.attackKey.getBoundKeyTranslationKey()));
 				hits++;
 				if (pendingId >= 0) {
-					hitIds.add(pendingId);
+					hitIds.put(pendingId, pendingAim);
 				}
 				lastHitAt = pendingAim;
 				lastHitTick = tick;
@@ -999,7 +1001,7 @@ public final class Anvil {
 			return;
 		}
 		// finished: no bullseye for a while after hitting some (or none ever showed up)
-		if ((hits > 0 && tick - lastSeenBullseye > 50) || ticks > 600) {
+		if ((hits > 0 && tick - lastSeenBullseye > 80) || ticks > 900) {
 			if (hits == 0) {
 				say("No bullseyes showed up. Do /anvil learn and hit them yourself once so I can see what they are.", Formatting.YELLOW);
 			}
