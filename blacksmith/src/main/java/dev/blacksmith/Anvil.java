@@ -573,8 +573,9 @@ public final class Anvil {
 		ticks++;
 		switch (st) {
 			case OPEN -> {
-				if (screenOpen(c)) {
-					p.closeHandledScreen();
+				if (ticks == 1 && screenOpen(c)) {
+					p.closeHandledScreen(); // a leftover screen from before
+					ticks = 0;
 					return;
 				}
 				if (ticks == 1) {
