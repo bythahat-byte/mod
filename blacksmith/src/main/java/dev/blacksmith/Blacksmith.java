@@ -123,8 +123,6 @@ public final class Blacksmith implements ClientModInitializer {
 		/** Top a furnace's raw iron / coal back up when it has fewer than this. */
 		int topUpBelow = 40;
 		double reach = 3.2;
-		/** How coal goes in: 0 = drop the stack, 1 = right-click one at a time, 2 = shift-click from the inventory. */
-		int coalMethod = 0;
 		/** Ticks between clicks in the furnace menu (20 = 1 second). */
 		int clickDelay = 20;
 	}
@@ -1092,50 +1090,44 @@ public final class Blacksmith implements ClientModInitializer {
 		return true;
 	}
 
-	private static final String[] COAL_WAYS = {"dropping the stack", "right-clicking one in", "shift-clicking it in"};
-	/** Coal in the slot before the last try (-1 = no try waiting to be checked), and failed tries this visit. */
+	/** Coal held (inventory + cursor) before the last drop (-1 = none waiting to be checked), and drops this visit. */
 	private static int coalBefore = -1, coalTries;
 
+	static int coalHeld(ScreenHandler h) {
+		int size = h.slots.size() - 36;
+		ItemStack cur = h.getCursorStack();
+		int n = isItem(cur, config.fuelItem) ? cur.getCount() : 0;
+		for (int s = size; s < size + 36; s++) {
+			ItemStack st = h.getSlot(s).getStack();
+			n += isItem(st, config.fuelItem) ? st.getCount() : 0;
+		}
+		return n;
+	}
+
 	/**
-	 * Tops the coal slot up. The server refuses some ways of putting coal in, so each try is checked on the next
-	 * call, and if the coal didn't stay it moves on to the next way (and remembers the one that works).
+	 * Feeds the coal slot. The furnace burns coal straight into its fuel (the slot always looks empty) and only takes
+	 * as much as it has room for, bouncing the rest back. So each drop is judged by how much coal you still hold: when a
+	 * drop takes none, the furnace's fuel is full and it stops.
 	 */
 	private static boolean topUpCoal(MinecraftClient c, ScreenHandler h, int slot) {
 		int size = h.slots.size() - 36;
 		if (slot < 0 || slot >= size) {
 			return false;
 		}
-		ItemStack in = h.getSlot(slot).getStack();
 		ItemStack cur = h.getCursorStack();
-		int have = isItem(in, config.fuelItem) ? in.getCount() : 0;
-		int m = Math.floorMod(config.coalMethod, COAL_WAYS.length);
+		int held = coalHeld(h);
 		if (coalBefore >= 0) {
-			if (have > coalBefore) {
-				dbg("coal went in by " + COAL_WAYS[m] + " (slot " + slot + " now has " + have + ")");
-				save();
-			} else {
-				dbg("coal didn't stay in slot " + slot + " by " + COAL_WAYS[m] + " (it has " + name(in) + " x" + in.getCount() + "), trying the next way");
-				config.coalMethod = m = (m + 1) % COAL_WAYS.length;
-				coalTries++;
-			}
+			int took = coalBefore - held;
+			dbg(took > 0 ? "the furnace took " + took + " coal" : "the furnace took no coal: its fuel is full");
 			coalBefore = -1;
-		}
-		boolean full = !in.isEmpty() && (!isItem(in, config.fuelItem) || have >= config.topUpBelow);
-		if (coalTries >= COAL_WAYS.length || full) {
-			return !cur.isEmpty() && stow(c, h, false);
-		}
-		if (m == 2) {
-			if (!cur.isEmpty()) {
-				return stow(c, h, false);
+			if (took <= 0) {
+				coalTries = 99; // full: done with coal this visit
 			}
-			for (int s = size; s < size + 36; s++) {
-				if (isItem(h.getSlot(s).getStack(), config.fuelItem)) {
-					coalBefore = have;
-					click(c, h, s, 0, SlotActionType.QUICK_MOVE);
-					return true;
-				}
-			}
-			return false;
+		}
+		ItemStack in = h.getSlot(slot).getStack();
+		boolean blocked = !in.isEmpty() && !isItem(in, config.fuelItem);
+		if (coalTries >= 8 || blocked) {
+			return !cur.isEmpty() && isItem(cur, config.fuelItem) && stow(c, h, false);
 		}
 		if (cur.isEmpty()) {
 			for (int s = size; s < size + 36; s++) {
@@ -1149,8 +1141,9 @@ public final class Blacksmith implements ClientModInitializer {
 		if (!isItem(cur, config.fuelItem)) {
 			return stow(c, h, false);
 		}
-		coalBefore = have;
-		click(c, h, slot, m == 1 ? 1 : 0, SlotActionType.PICKUP);
+		coalBefore = held;
+		coalTries++;
+		click(c, h, slot, 0, SlotActionType.PICKUP);
 		return true;
 	}
 
@@ -1257,6 +1250,8 @@ public final class Blacksmith implements ClientModInitializer {
 				// 1. take out any crucible tongs that have filled up (metal first, so none goes to waste)
 				ScreenHandler h = openHandler(c);
 				if (h == null) {
+					dbg("the furnace menu closed");
+					f.readyAt = now() + config.waitSeconds * 1000L;
 					done(5);
 					return;
 				}
@@ -1294,6 +1289,8 @@ public final class Blacksmith implements ClientModInitializer {
 				// 2. put empty "Tongs (Crucible)" into the free crucible slots under the bars
 				ScreenHandler h = openHandler(c);
 				if (h == null) {
+					dbg("the furnace menu closed");
+					f.readyAt = now() + config.waitSeconds * 1000L;
 					done(5);
 					return;
 				}
@@ -1322,7 +1319,7 @@ public final class Blacksmith implements ClientModInitializer {
 					if (fillClicks == 0 && passes == 0) {
 						dbg("crucible slots " + slots + (free < 0 ? " (none free)" : "") + ", empty crucible tongs to put in: " + Math.max(0, empties));
 					}
-					stage = 4;
+					stage = 5;
 					return;
 				}
 				if (cur.isEmpty()) {
@@ -1334,7 +1331,7 @@ public final class Blacksmith implements ClientModInitializer {
 						}
 					}
 					if (from < 0) {
-						stage = 4;
+						stage = 5;
 						return;
 					}
 					click(c, h, from, 0, SlotActionType.PICKUP);
@@ -1348,9 +1345,11 @@ public final class Blacksmith implements ClientModInitializer {
 				wait = menuWait();
 			}
 			case 4 -> {
-				// 3. click "Fill Crucible Tongs" (bottom right) if there are crucible tongs waiting in the slots
+				// 4. click "Fill Crucible Tongs" (bottom right) if there are crucible tongs waiting in the slots, then close
 				ScreenHandler h = openHandler(c);
 				if (h == null) {
+					dbg("the furnace menu closed");
+					f.readyAt = now() + config.waitSeconds * 1000L;
 					done(5);
 					return;
 				}
@@ -1369,22 +1368,23 @@ public final class Blacksmith implements ClientModInitializer {
 					dbg("clicking Fill Crucible Tongs (slot " + button + ")");
 					fillPressed = true;
 					click(c, h, button, 0, SlotActionType.PICKUP);
-					stage = 2; // take any that filled straight away
+					stage = 2; // take any that filled straight away (then top up again and close)
 					passes++;
 					wait = menuWait() + human(10, 14);
 					return;
 				}
 				if (waiting && button < 0 && !fillPressed) {
 					dbg("no Fill Crucible Tongs button found: " + furnaceSummary(h));
-					fillPressed = true;
 				}
-				refused.clear();
-				stage = 5;
+				fillPressed = true;
+				finishVisit(c, f, h);
 			}
 			case 5 -> {
-				// 4. top up raw iron and coal (coal goes right below the raw iron), then close
+				// 3. top up raw iron and coal (coal goes right below the raw iron)
 				ScreenHandler h = openHandler(c);
 				if (h == null) {
+					dbg("the furnace menu closed");
+					f.readyAt = now() + config.waitSeconds * 1000L;
 					done(5);
 					return;
 				}
@@ -1400,17 +1400,25 @@ public final class Blacksmith implements ClientModInitializer {
 					wait = menuWait();
 					return;
 				}
-				int heldNow = cruciblesHeld(h);
-				f.owed = Math.max(0, f.owed + heldNow - heldAtOpen);
-				if (f.owed > 0 && heldNow == heldAtOpen && fillClicks == 0) {
-					f.owed = 0; // came to put tongs back but there was no free slot: stop coming back for them
+				if (!fillPressed) {
+					stage = 4; // click Fill Crucible Tongs last, once the furnace has raw iron and coal
+					return;
 				}
-				dbg("furnace done (took " + takeClicks + ", put in " + fillClicks + ", top-up clicks " + topUpClicks + ", owes back " + f.owed + "), back in " + config.waitSeconds + "s");
-				closeScreen(c);
-				f.readyAt = now() + config.waitSeconds * 1000L;
-				done(human(4, 8));
+				finishVisit(c, f, h);
 			}
 		}
+	}
+
+	private static void finishVisit(MinecraftClient c, Furnace f, ScreenHandler h) {
+		int heldNow = cruciblesHeld(h);
+		f.owed = Math.max(0, f.owed + heldNow - heldAtOpen);
+		if (f.owed > 0 && heldNow == heldAtOpen && fillClicks == 0) {
+			f.owed = 0; // came to put tongs back but there was no free slot: stop coming back for them
+		}
+		dbg("furnace done (took " + takeClicks + ", put in " + fillClicks + ", top-up clicks " + topUpClicks + ", owes back " + f.owed + "), back in " + config.waitSeconds + "s");
+		closeScreen(c);
+		f.readyAt = now() + config.waitSeconds * 1000L;
+		done(human(4, 8));
 	}
 
 	/** Crucible tongs (empty or filled) in the player part of an open menu, plus the cursor. */
