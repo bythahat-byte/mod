@@ -388,6 +388,9 @@ public final class Blacksmith implements ClientModInitializer {
 	private static boolean wantMetal;
 	/** This visit: metal is being taken before topping up (a bar was over the limit), and whether it's been done. */
 	private static boolean metalFirst, metalTaken;
+	/** When this furnace visit's menu opened, and how many top-up clicks it has made (to stop a click loop). */
+	private static long visitStart;
+	private static int topUpClicks;
 	private static final Pattern BAR = Pattern.compile("^\\s*([A-Za-z][A-Za-z ]*?)\\s*:\\s*(\\d+(?:\\.\\d+)?)\\s*$");
 
 	/** The fullest metal bar in an open furnace ("Steel: 27.00"), from the item names or lore in its slots. */
@@ -426,6 +429,14 @@ public final class Blacksmith implements ClientModInitializer {
 	private static int stuckTicks;
 	private static String craftWhat;
 	private static int craftLeft;
+
+	static boolean debug;
+
+	static void dbg(String m) {
+		if (debug) {
+			say("[dbg] " + m, Formatting.GRAY);
+		}
+	}
 
 	static void say(String s, Formatting f) {
 		MinecraftClient c = MinecraftClient.getInstance();
@@ -853,6 +864,19 @@ public final class Blacksmith implements ClientModInitializer {
 
 	private static void tickService(MinecraftClient c) {
 		Furnace f = curFurnace;
+		if (stage >= 2 && stage <= 4 && now() - visitStart > 15000) {
+			// something keeps bouncing back (the server refusing a slot): give up on this furnace for a bit
+			ScreenHandler h = openHandler(c);
+			if (h != null && !h.getCursorStack().isEmpty() && now() - visitStart < 17000 && stow(c, h, false)) {
+				wait = 4;
+				return;
+			}
+			closeScreen(c);
+			say("The furnace at " + f.pos().toShortString() + " kept refusing what I gave it. Skipping it for a minute.", Formatting.YELLOW);
+			f.readyAt = now() + 60000;
+			done(10);
+			return;
+		}
 		switch (stage) {
 			case 0 -> {
 				if (openHandler(c) != null) {
@@ -881,6 +905,8 @@ public final class Blacksmith implements ClientModInitializer {
 					stage = 2;
 					metalFirst = false;
 					metalTaken = false;
+					visitStart = now();
+					topUpClicks = 0;
 					wait = human(4, 8);
 					return;
 				}
@@ -900,12 +926,15 @@ public final class Blacksmith implements ClientModInitializer {
 				}
 				if (!metalTaken && !metalFirst && !config.metalSlots.isEmpty() && fullestBar(h) > config.metalFirstAbove) {
 					// metal is waiting in the furnace: take it before adding more raw iron so none is wasted
+					dbg("fullest bar " + fullestBar(h) + ": taking the metal first");
 					metalFirst = true;
 					metalIdx = 0;
 					stage = 3;
 					return;
 				}
-				if (topUp(c, h, config.oreSlot, config.oreItem) || topUp(c, h, config.fuelSlot, config.fuelItem)) {
+				if (topUpClicks < 8 && (topUp(c, h, config.oreSlot, config.oreItem) || topUp(c, h, config.fuelSlot, config.fuelItem))) {
+					topUpClicks++; // a full furnace refuses more, so don't keep trying forever
+					dbg("top-up click " + topUpClicks + ", cursor now " + name(h.getCursorStack()));
 					wait = human(3, 6);
 					return;
 				}
@@ -973,6 +1002,7 @@ public final class Blacksmith implements ClientModInitializer {
 					return;
 				}
 				heldCount = countFilledInPlayerSection(h, size);
+				dbg("clicking metal slot " + config.metalSlots.get(metalIdx) + " holding " + name(h.getCursorStack()));
 				click(c, h, config.metalSlots.get(metalIdx), 0, SlotActionType.PICKUP);
 				stage = 4;
 				wait = human(5, 8);
@@ -1554,6 +1584,11 @@ public final class Blacksmith implements ClientModInitializer {
 					save();
 					return status(ctx.getSource());
 				})))
+				.then(literal("debug").executes(ctx -> {
+					debug = !debug;
+					say("Debug messages " + (debug ? "on" : "off") + ".", Formatting.YELLOW);
+					return 1;
+				}))
 				.then(literal("metalfirst").then(argument("above", IntegerArgumentType.integer(0, 1000)).executes(ctx -> {
 					config.metalFirstAbove = IntegerArgumentType.getInteger(ctx, "above");
 					save();
