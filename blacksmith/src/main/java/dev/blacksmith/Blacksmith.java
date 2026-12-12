@@ -123,6 +123,8 @@ public final class Blacksmith implements ClientModInitializer {
 		/** Top a furnace's raw iron / coal back up when it has fewer than this. */
 		int topUpBelow = 40;
 		double reach = 3.2;
+		/** How coal goes in: 0 = drop the stack, 1 = right-click one at a time, 2 = shift-click from the inventory. */
+		int coalMethod = 0;
 		/** Ticks between clicks in the furnace menu (20 = 1 second). */
 		int clickDelay = 20;
 	}
@@ -1090,6 +1092,68 @@ public final class Blacksmith implements ClientModInitializer {
 		return true;
 	}
 
+	private static final String[] COAL_WAYS = {"dropping the stack", "right-clicking one in", "shift-clicking it in"};
+	/** Coal in the slot before the last try (-1 = no try waiting to be checked), and failed tries this visit. */
+	private static int coalBefore = -1, coalTries;
+
+	/**
+	 * Tops the coal slot up. The server refuses some ways of putting coal in, so each try is checked on the next
+	 * call, and if the coal didn't stay it moves on to the next way (and remembers the one that works).
+	 */
+	private static boolean topUpCoal(MinecraftClient c, ScreenHandler h, int slot) {
+		int size = h.slots.size() - 36;
+		if (slot < 0 || slot >= size) {
+			return false;
+		}
+		ItemStack in = h.getSlot(slot).getStack();
+		ItemStack cur = h.getCursorStack();
+		int have = isItem(in, config.fuelItem) ? in.getCount() : 0;
+		int m = Math.floorMod(config.coalMethod, COAL_WAYS.length);
+		if (coalBefore >= 0) {
+			if (have > coalBefore) {
+				dbg("coal went in by " + COAL_WAYS[m] + " (slot " + slot + " now has " + have + ")");
+				save();
+			} else {
+				dbg("coal didn't stay in slot " + slot + " by " + COAL_WAYS[m] + " (it has " + name(in) + " x" + in.getCount() + "), trying the next way");
+				config.coalMethod = m = (m + 1) % COAL_WAYS.length;
+				coalTries++;
+			}
+			coalBefore = -1;
+		}
+		boolean full = !in.isEmpty() && (!isItem(in, config.fuelItem) || have >= config.topUpBelow);
+		if (coalTries >= COAL_WAYS.length || full) {
+			return !cur.isEmpty() && stow(c, h, false);
+		}
+		if (m == 2) {
+			if (!cur.isEmpty()) {
+				return stow(c, h, false);
+			}
+			for (int s = size; s < size + 36; s++) {
+				if (isItem(h.getSlot(s).getStack(), config.fuelItem)) {
+					coalBefore = have;
+					click(c, h, s, 0, SlotActionType.QUICK_MOVE);
+					return true;
+				}
+			}
+			return false;
+		}
+		if (cur.isEmpty()) {
+			for (int s = size; s < size + 36; s++) {
+				if (isItem(h.getSlot(s).getStack(), config.fuelItem)) {
+					click(c, h, s, 0, SlotActionType.PICKUP);
+					return true;
+				}
+			}
+			return false;
+		}
+		if (!isItem(cur, config.fuelItem)) {
+			return stow(c, h, false);
+		}
+		coalBefore = have;
+		click(c, h, slot, m == 1 ? 1 : 0, SlotActionType.PICKUP);
+		return true;
+	}
+
 	/** Tops a furnace slot up from the player part. True if it clicked something. */
 	private static boolean topUp(MinecraftClient c, ScreenHandler h, int slot, String item) {
 		int size = h.slots.size() - 36;
@@ -1171,6 +1235,8 @@ public final class Blacksmith implements ClientModInitializer {
 					takeClicks = 0;
 					fillClicks = 0;
 					fillPressed = false;
+					coalBefore = -1;
+					coalTries = 0;
 					passes = 0;
 					heldAtOpen = cruciblesHeld(openHandler(c));
 					refused.clear();
@@ -1323,7 +1389,7 @@ public final class Blacksmith implements ClientModInitializer {
 					return;
 				}
 				int coal = coalSlot(h);
-				if (topUpClicks < 12 && (topUp(c, h, config.oreSlot, config.oreItem) || topUp(c, h, coal, config.fuelItem))) {
+				if (topUpClicks < 20 && (topUp(c, h, config.oreSlot, config.oreItem) || topUpCoal(c, h, coal))) {
 					topUpClicks++; // a full furnace refuses more, so don't keep trying forever
 					dbg("top-up click " + topUpClicks + " (raw iron slot " + config.oreSlot + ", coal slot " + coal + " has " + (coal < 0 ? "?" : name(h.getSlot(coal).getStack()) + " x" + h.getSlot(coal).getStack().getCount()) + "), cursor now " + name(h.getCursorStack()) + " x" + h.getCursorStack().getCount());
 					wait = menuWait();
