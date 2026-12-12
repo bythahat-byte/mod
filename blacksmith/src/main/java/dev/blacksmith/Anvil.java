@@ -94,7 +94,7 @@ public final class Anvil {
 	static Config config = new Config();
 	private static Path file;
 
-	enum St { IDLE, OPEN, MENU_TAB, MENU_ITEM, HOPPER, START_HIT, GAME, PICKUP, QUENCH, STORE_WALK, STORE_OPEN, STORE_MOVE }
+	enum St { IDLE, OPEN, MENU_TAB, MENU_ITEM, HOPPER, START_HIT, GAME, PICKUP, QUENCH, STORE_WALK, STORE_FWD, STORE_OPEN, STORE_MOVE, STORE_RETURN }
 
 	static St st = St.IDLE;
 	static boolean learning;
@@ -539,7 +539,7 @@ public final class Anvil {
 		st = St.IDLE;
 		if (c.options != null) {
 			Blacksmith.release(c);
-			c.options.sneakKey.setPressed(false);
+			keysUp(c);
 		}
 		if (was && c.player != null && c.currentScreen instanceof HandledScreen<?> && !(c.currentScreen instanceof InventoryScreen)) {
 			c.player.closeHandledScreen();
@@ -554,6 +554,8 @@ public final class Anvil {
 		ticks = 0;
 		tries = 0;
 		clickedAt = -1;
+		lastP = null;
+		still = 0;
 	}
 
 	static boolean screenOpen(MinecraftClient c) {
@@ -585,36 +587,67 @@ public final class Anvil {
 		p.swingHand(Hand.MAIN_HAND);
 	}
 
-	/** Where to stand: the spot you used it from, else just beside the anvil on your side. */
-	static Vec3d standPos(ClientPlayerEntity p) {
-		if (config.stand != null) {
-			return vec(config.stand);
-		}
-		Vec3d a = Vec3d.ofBottomCenter(pos(config.anvil));
-		double dx = p.getX() - a.x, dz = p.getZ() - a.z;
-		return Math.abs(dx) > Math.abs(dz) ? a.add(Math.signum(dx) * 0.85, 0, 0) : a.add(0, 0, Math.signum(dz) * 0.85);
+	// ------------------------------------------------------------------ simple walking
+	// Straight lines only: walk forward right up against the anvil, back up until level with the chest,
+	// turn to it, step in, deposit, step back, turn to the anvil, walk forward again.
+
+	static Vec3d lastP;
+	static int still;
+	/** The line from the anvil back toward where you came from (horizontal, unit length). */
+	static Vec3d axis;
+	static double lastPerp;
+
+	static void keysUp(MinecraftClient c) {
+		c.options.forwardKey.setPressed(false);
+		c.options.backKey.setPressed(false);
+		c.options.sneakKey.setPressed(false);
+		c.options.jumpKey.setPressed(false);
 	}
 
-	/** Walks up against the anvil. True once there. */
+	/** True once you've been stuck in place for a few ticks while walking. */
+	static boolean stalled(ClientPlayerEntity p) {
+		Vec3d now = new Vec3d(p.getX(), 0, p.getZ());
+		if (lastP != null && now.distanceTo(lastP) < 0.01) {
+			still++;
+		} else {
+			still = 0;
+		}
+		lastP = now;
+		return still >= 5;
+	}
+
+	static void face(ClientPlayerEntity p, Vec3d t) {
+		p.setYaw((float) (Math.toDegrees(Math.atan2(t.z - p.getZ(), t.x - p.getX())) - 90.0));
+	}
+
+	static Vec3d anvilCenter() {
+		return Vec3d.ofCenter(pos(config.anvil));
+	}
+
+	/** Walks straight at the anvil until up against it. True once there. */
 	static boolean approach(MinecraftClient c) {
 		ClientPlayerEntity p = c.player;
-		Vec3d g = standPos(p);
-		double dx = g.x - p.getX(), dz = g.z - p.getZ(), d = Math.hypot(dx, dz);
-		if (d <= 0.3) {
-			c.options.forwardKey.setPressed(false);
-			c.options.sneakKey.setPressed(false);
+		Vec3d a = anvilCenter();
+		lookAt(p, anvilAim());
+		double h = Math.hypot(a.x - p.getX(), a.z - p.getZ());
+		if (h < 0.8 || stalled(p)) {
+			keysUp(c);
 			return true;
 		}
-		if (d > 1.2) {
-			c.options.sneakKey.setPressed(false);
-			Blacksmith.walkTo(c, new Vec3d(g.x, g.y + p.getStandingEyeHeight(), g.z), 1.0);
-			return false;
-		}
-		// close: face the spot and creep onto it
-		p.setYaw((float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0));
-		c.options.sneakKey.setPressed(true);
 		c.options.forwardKey.setPressed(true);
 		return false;
+	}
+
+	/** How far back from the anvil along the line, and how far off to the side of it. */
+	static double along(ClientPlayerEntity p) {
+		Vec3d a = anvilCenter();
+		return (p.getX() - a.x) * axis.x + (p.getZ() - a.z) * axis.z;
+	}
+
+	static double perp(ClientPlayerEntity p) {
+		Vec3d a = anvilCenter();
+		double dx = p.getX() - a.x, dz = p.getZ() - a.z;
+		return Math.abs(dx * axis.z - dz * axis.x);
 	}
 
 	static Vec3d anvilAim() {
@@ -919,10 +952,31 @@ public final class Anvil {
 				}
 			}
 			case STORE_WALK -> {
-				BlockPos ch = pos(config.chest);
-				if (Blacksmith.walkTo(c, Vec3d.ofCenter(ch), 3.2) || ticks > 400) {
-					go(St.STORE_OPEN);
+				// back away from the anvil (still facing it) until level with the chest
+				Vec3d an = anvilCenter(), ch = Vec3d.ofCenter(pos(config.chest));
+				if (ticks == 1) {
+					double dx = p.getX() - an.x, dz = p.getZ() - an.z, l = Math.hypot(dx, dz);
+					axis = l < 0.01 ? new Vec3d(1, 0, 0) : new Vec3d(dx / l, 0, dz / l);
 				}
+				face(p, an);
+				double want = (ch.x - an.x) * axis.x + (ch.z - an.z) * axis.z;
+				if (along(p) >= want - 0.1 || stalled(p) || ticks > 300) {
+					keysUp(c);
+					go(St.STORE_FWD);
+					return;
+				}
+				c.options.backKey.setPressed(true);
+			}
+			case STORE_FWD -> {
+				// turn to the chest and step up to it if it's out of reach
+				Vec3d ch = Vec3d.ofCenter(pos(config.chest));
+				lookAt(p, ch.add(0, 0.3, 0));
+				if (p.getEyePos().distanceTo(ch) <= 3.0 || stalled(p) || ticks > 300) {
+					keysUp(c);
+					go(St.STORE_OPEN);
+					return;
+				}
+				c.options.forwardKey.setPressed(true);
 			}
 			case STORE_OPEN -> {
 				if (screenOpen(c)) {
@@ -942,7 +996,7 @@ public final class Anvil {
 			}
 			case STORE_MOVE -> {
 				if (!screenOpen(c)) {
-					go(St.OPEN);
+					go(St.STORE_RETURN);
 					return;
 				}
 				if (ticks < 4 || ticks % 2 != 0) {
@@ -960,7 +1014,28 @@ public final class Anvil {
 					stop("Stopped: the chest is full.");
 					return;
 				}
-				go(St.OPEN);
+				go(St.STORE_RETURN);
+			}
+			case STORE_RETURN -> {
+				// still facing the chest, back up onto the line to the anvil (if needed)
+				if (screenOpen(c)) {
+					p.closeHandledScreen();
+					return;
+				}
+				if (axis == null) {
+					go(St.OPEN);
+					return;
+				}
+				face(p, Vec3d.ofCenter(pos(config.chest)));
+				double off = perp(p);
+				boolean worse = ticks > 4 && off > lastPerp + 0.01;
+				lastPerp = off;
+				if (off <= 0.25 || worse || stalled(p) || ticks > 200) {
+					keysUp(c);
+					go(St.OPEN); // turns to the anvil and walks forward
+					return;
+				}
+				c.options.backKey.setPressed(true);
 			}
 			default -> {
 			}

@@ -50,7 +50,7 @@ Run `/anvil learn` and do one round by hand. It learns the anvil (the block you 
 
 You can also set things yourself. Look at each block and run `/anvil set anvil`, `/anvil set cauldron` or `/anvil set chest`.
 
-The bot uses the anvil from right up against it, looking down on it. It stands where you were when you set the anvil (in `/anvil learn` or `/anvil set anvil`). To pick a different spot, stand there and run `/anvil set stand`.
+The bot walks in straight lines only. It walks forward until it's right up against the anvil, looking down on it, and does the smithing. To store, it backs away (still facing the anvil) until it's level with the chest, turns to the chest, steps forward if it's out of reach, and deposits. Then it backs up onto the line to the anvil, turns, and walks forward again. Start it standing in line with the anvil, the way you'd walk up to it.
 
 ### Run
 
