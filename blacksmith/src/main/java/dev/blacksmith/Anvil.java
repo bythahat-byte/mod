@@ -82,6 +82,8 @@ public final class Anvil {
 		int metalPer = 4;
 		/** Put the finished items in the chest once you have this many. */
 		int storeEvery = 1;
+		/** Bullseyes per item: each one is clicked once. */
+		int hits = 3;
 		/** Ticks to wait before each click in a menu (20 = 1 second), so a laggy server keeps up. */
 		int clickDelay = 20;
 		/** What the bullseye is ("p:minecraft:end_rod", "e:minecraft:text_display"...), learned with /anvil learn. */
@@ -101,6 +103,17 @@ public final class Anvil {
 	static int clickedAt = -1;
 	static long lastSeenBullseye;
 	static Vec3d lastHitAt;
+	/** Every bullseye hit this round, so none gets clicked twice. */
+	static final java.util.List<Vec3d> hitSpots = new java.util.ArrayList<>();
+
+	static boolean wasHit(Vec3d v) {
+		for (Vec3d h : hitSpots) {
+			if (h.distanceTo(v) < 0.15) {
+				return true;
+			}
+		}
+		return false;
+	}
 	static int lastHitTick = -1000;
 	static Vec3d pendingAim;
 	static int pendingTick;
@@ -182,6 +195,11 @@ public final class Anvil {
 						})))
 						.then(literal("store").then(argument("every", IntegerArgumentType.integer(1, 64)).executes(ctx -> {
 							config.storeEvery = IntegerArgumentType.getInteger(ctx, "every");
+							save();
+							return status();
+						})))
+						.then(literal("hits").then(argument("n", IntegerArgumentType.integer(1, 20)).executes(ctx -> {
+							config.hits = IntegerArgumentType.getInteger(ctx, "n");
 							save();
 							return status();
 						})))
@@ -302,11 +320,11 @@ public final class Anvil {
 	}
 
 	static int status() {
-		say(String.format(Locale.ROOT, "anvil %s, cauldron %s, chest %s | menu: \"%s\" > \"%s\" > \"%s\" | %d metal each, store every %d, click delay %d ticks | bullseye: %s%s",
+		say(String.format(Locale.ROOT, "anvil %s, cauldron %s, chest %s | menu: \"%s\" > \"%s\" > \"%s\" | %d metal each, store every %d, click delay %d ticks, %d hits | bullseye: %s%s",
 				config.anvil == null ? "not set" : pos(config.anvil).toShortString(),
 				config.cauldron == null ? "not set" : pos(config.cauldron).toShortString(),
 				config.chest == null ? "not set" : pos(config.chest).toShortString(),
-				config.tab, config.item, config.hopper, config.metalPer, config.storeEvery, config.clickDelay,
+				config.tab, config.item, config.hopper, config.metalPer, config.storeEvery, config.clickDelay, config.hits,
 				config.bullseye == null ? "auto" : config.bullseye, st == St.IDLE ? "" : " | running: " + st.name().toLowerCase(Locale.ROOT)), Formatting.YELLOW);
 		return 1;
 	}
@@ -487,8 +505,8 @@ public final class Anvil {
 					continue;
 				}
 			}
-			if (lastHitAt != null && tick - lastHitTick < 14 && s.pos().distanceTo(lastHitAt) < 0.2) {
-				continue; // the one just hit (give it a moment to move)
+			if (wasHit(s.pos())) {
+				continue; // already hit this one: each bullseye gets one click
 			}
 			if (best == null || s.tick() > best.tick()) {
 				best = s;
@@ -868,6 +886,7 @@ public final class Anvil {
 					lastSeenBullseye = tick;
 					pendingAim = null;
 					lastHitAt = null;
+					hitSpots.clear();
 					go(St.GAME);
 				}
 			}
@@ -954,13 +973,18 @@ public final class Anvil {
 				lookAt(p, pendingAim);
 				KeyBinding.onKeyPressed(InputUtil.fromTranslationKey(c.options.attackKey.getBoundKeyTranslationKey()));
 				hits++;
+				hitSpots.add(pendingAim);
 				lastHitAt = pendingAim;
 				lastHitTick = tick;
 				pendingAim = null;
 			}
 			return;
 		}
-		Vec3d b = bullseye(c);
+		Vec3d b = hits >= config.hits ? null : bullseye(c);
+		if (hits >= config.hits && tick - lastHitTick > 30) {
+			go(St.PICKUP); // all of them hit
+			return;
+		}
 		if (b != null) {
 			lastSeenBullseye = tick;
 			if (tick - lastHitTick >= 6) {
