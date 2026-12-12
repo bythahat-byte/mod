@@ -162,9 +162,7 @@ public final class Blacksmith implements ClientModInitializer {
 		if (!tongsLike(s)) {
 			return false;
 		}
-		if (config.crucibleModel != null) {
-			return model(s).equals(config.crucibleModel);
-		}
+		// by name only: normal tongs and crucible tongs share the same model, so the model can't tell them apart
 		return name(s).toLowerCase(Locale.ROOT).contains("crucible");
 	}
 
