@@ -159,11 +159,13 @@ public final class Anvil {
 		});
 		ClientCommandRegistrationCallback.EVENT.register((d, access) -> d.register(literal("anvil")
 				.executes(ctx -> status())
-				.then(literal("start").executes(ctx -> start()))
+				.then(literal("start").executes(ctx -> start(0))
+						.then(argument("count", IntegerArgumentType.integer(1, 10000)).executes(ctx -> start(IntegerArgumentType.getInteger(ctx, "count")))))
 				.then(literal("stop").executes(ctx -> {
 					stop("Stopped.");
 					return 1;
 				}))
+				.then(literal("status").executes(ctx -> status()))
 				.then(literal("debug").executes(ctx -> {
 					debug = !debug;
 					say("Debug messages " + (debug ? "on" : "off") + ".", Formatting.YELLOW);
@@ -553,7 +555,10 @@ public final class Anvil {
 
 	// ------------------------------------------------------------------ running
 
-	static int start() {
+	/** How many to make this run (0 = until the metal runs out). */
+	static int batch;
+
+	static int start(int count) {
 		MinecraftClient c = MinecraftClient.getInstance();
 		if (config.anvil == null || config.cauldron == null) {
 			say("Set the anvil and cauldron first: /anvil learn (do one round), or look at each and /anvil set anvil | cauldron | chest.", Formatting.RED);
@@ -561,9 +566,10 @@ public final class Anvil {
 		}
 		learning = false;
 		made = 0;
+		batch = count;
 		walkTicks = 0;
 		go(St.OPEN);
-		say("Started. /anvil stop to stop.", Formatting.GREEN);
+		say("Started" + (count > 0 ? ", making " + count : "") + ". /anvil stop to stop.", Formatting.GREEN);
 		return 1;
 	}
 
@@ -792,6 +798,14 @@ public final class Anvil {
 					return;
 				}
 				if (ticks == 1) {
+					if (batch > 0 && made >= batch) {
+						if (config.chest != null && madeCount(inv) > 0) {
+							go(St.STORE_WALK); // put the last ones away first
+							return;
+						}
+						stop("Done: made " + made + ".");
+						return;
+					}
 					if (config.chest != null && madeCount(inv) >= config.storeEvery) {
 						go(St.STORE_WALK);
 						return;

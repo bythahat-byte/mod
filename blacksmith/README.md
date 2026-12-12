@@ -54,7 +54,7 @@ The bot walks in straight lines only. It walks forward until it's right up again
 
 ### Run
 
-Have tongs with metal, empty tongs and a hammer on you. Then run `/anvil start`. `/anvil stop` stops it, and `/anvil` shows what it knows.
+Have tongs with metal, empty tongs and a hammer on you. Then run `/anvil start` (until the metal runs out) or `/anvil start <count>` to make that many and stop. `/anvil stop` stops it, and `/anvil` shows what it knows.
 
 ### Settings
 
