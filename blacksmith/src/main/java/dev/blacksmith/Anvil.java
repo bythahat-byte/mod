@@ -82,8 +82,8 @@ public final class Anvil {
 		int metalPer = 4;
 		/** Put the finished items in the chest once you have this many. */
 		int storeEvery = 1;
-		/** Bullseyes per item: each one is clicked once. */
-		int hits = 3;
+		/** Stop after this many hits (0 = keep hitting until no more bullseyes show up). */
+		int maxHits = 0;
 		/** Ticks to wait before each click in a menu (20 = 1 second), so a laggy server keeps up. */
 		int clickDelay = 20;
 		/** What the bullseye is ("p:minecraft:end_rod", "e:minecraft:text_display"...), learned with /anvil learn. */
@@ -103,23 +103,23 @@ public final class Anvil {
 	static int clickedAt = -1;
 	static long lastSeenBullseye;
 	static Vec3d lastHitAt;
-	/** Every bullseye hit this round, so none gets clicked twice. */
-	static final java.util.List<Vec3d> hitSpots = new java.util.ArrayList<>();
+	/** Bullseyes (entity ids) hit this round, so none gets clicked twice. A new one in the same spot is a new entity. */
+	static final java.util.Set<Integer> hitIds = new java.util.HashSet<>();
+	static int pendingId = -1;
 
-	static boolean wasHit(Vec3d v) {
-		for (Vec3d h : hitSpots) {
-			if (h.distanceTo(v) < 0.15) {
-				return true;
-			}
+	static boolean wasHit(Seen s) {
+		if (s.id() >= 0) {
+			return hitIds.contains(s.id());
 		}
-		return false;
+		// particles have no id: skip the spot just hit for a moment
+		return lastHitAt != null && tick - lastHitTick < 14 && s.pos().distanceTo(lastHitAt) < 0.2;
 	}
 	static int lastHitTick = -1000;
 	static Vec3d pendingAim;
 	static int pendingTick;
 
 	/** Recent particles: [x, y, z, tick] by signature. */
-	record Seen(String sig, Vec3d pos, int tick) {
+	record Seen(String sig, Vec3d pos, int tick, int id) {
 	}
 
 	static final ArrayDeque<Seen> particles = new ArrayDeque<>();
@@ -198,8 +198,8 @@ public final class Anvil {
 							save();
 							return status();
 						})))
-						.then(literal("hits").then(argument("n", IntegerArgumentType.integer(1, 20)).executes(ctx -> {
-							config.hits = IntegerArgumentType.getInteger(ctx, "n");
+						.then(literal("hits").then(argument("n", IntegerArgumentType.integer(0, 50)).executes(ctx -> {
+							config.maxHits = IntegerArgumentType.getInteger(ctx, "n");
 							save();
 							return status();
 						})))
@@ -320,11 +320,11 @@ public final class Anvil {
 	}
 
 	static int status() {
-		say(String.format(Locale.ROOT, "anvil %s, cauldron %s, chest %s | menu: \"%s\" > \"%s\" > \"%s\" | %d metal each, store every %d, click delay %d ticks, %d hits | bullseye: %s%s",
+		say(String.format(Locale.ROOT, "anvil %s, cauldron %s, chest %s | menu: \"%s\" > \"%s\" > \"%s\" | %d metal each, store every %d, click delay %d ticks, max hits %d (0 = all) | bullseye: %s%s",
 				config.anvil == null ? "not set" : pos(config.anvil).toShortString(),
 				config.cauldron == null ? "not set" : pos(config.cauldron).toShortString(),
 				config.chest == null ? "not set" : pos(config.chest).toShortString(),
-				config.tab, config.item, config.hopper, config.metalPer, config.storeEvery, config.clickDelay, config.hits,
+				config.tab, config.item, config.hopper, config.metalPer, config.storeEvery, config.clickDelay, config.maxHits,
 				config.bullseye == null ? "auto" : config.bullseye, st == St.IDLE ? "" : " | running: " + st.name().toLowerCase(Locale.ROOT)), Formatting.YELLOW);
 		return 1;
 	}
@@ -427,7 +427,7 @@ public final class Anvil {
 			return;
 		}
 		String sig = "p:" + Registries.PARTICLE_TYPE.getId(pk.getParameters().getType());
-		particles.addLast(new Seen(sig, at, tick));
+		particles.addLast(new Seen(sig, at, tick, -1));
 		while (particles.size() > 200) {
 			particles.removeFirst();
 		}
@@ -468,7 +468,7 @@ public final class Anvil {
 					sig += "|" + model;
 				}
 			}
-			out.add(new Seen(sig, e.getBoundingBox().getCenter(), tick));
+			out.add(new Seen(sig, e.getBoundingBox().getCenter(), tick, e.getId()));
 		}
 		return out;
 	}
@@ -491,7 +491,7 @@ public final class Anvil {
 	}
 
 	/** The bullseye to hit now, or null. */
-	static Vec3d bullseye(MinecraftClient c) {
+	static Seen bullseye(MinecraftClient c) {
 		Seen best = null;
 		for (Seen s : candidates(c, 8)) {
 			if (config.bullseye != null) {
@@ -505,14 +505,14 @@ public final class Anvil {
 					continue;
 				}
 			}
-			if (wasHit(s.pos())) {
+			if (wasHit(s)) {
 				continue; // already hit this one: each bullseye gets one click
 			}
 			if (best == null || s.tick() > best.tick()) {
 				best = s;
 			}
 		}
-		return best == null ? null : best.pos();
+		return best;
 	}
 
 	// ------------------------------------------------------------------ running
@@ -886,7 +886,7 @@ public final class Anvil {
 					lastSeenBullseye = tick;
 					pendingAim = null;
 					lastHitAt = null;
-					hitSpots.clear();
+					hitIds.clear();
 					go(St.GAME);
 				}
 			}
@@ -973,24 +973,28 @@ public final class Anvil {
 				lookAt(p, pendingAim);
 				KeyBinding.onKeyPressed(InputUtil.fromTranslationKey(c.options.attackKey.getBoundKeyTranslationKey()));
 				hits++;
-				hitSpots.add(pendingAim);
+				if (pendingId >= 0) {
+					hitIds.add(pendingId);
+				}
 				lastHitAt = pendingAim;
 				lastHitTick = tick;
 				pendingAim = null;
 			}
 			return;
 		}
-		Vec3d b = hits >= config.hits ? null : bullseye(c);
-		if (hits >= config.hits && tick - lastHitTick > 30) {
-			go(St.PICKUP); // all of them hit
+		boolean capped = config.maxHits > 0 && hits >= config.maxHits;
+		Seen b = capped ? null : bullseye(c);
+		if (capped && tick - lastHitTick > 30) {
+			go(St.PICKUP);
 			return;
 		}
 		if (b != null) {
 			lastSeenBullseye = tick;
 			if (tick - lastHitTick >= 6) {
-				pendingAim = b;
+				pendingAim = b.pos();
+				pendingId = b.id();
 				pendingTick = tick;
-				lookAt(p, b);
+				lookAt(p, b.pos());
 			}
 			return;
 		}
