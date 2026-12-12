@@ -67,6 +67,7 @@ Have tongs with metal, empty tongs and a hammer on you. Then run `/anvil start`.
 | `/anvil set store <n>` | 1 | store the items once you have this many |
 | `/anvil set delay <ticks>` | 20 | wait before each menu click (20 ticks = 1 second); raise it if the server lags |
 | `/anvil set hits <n>` | 0 | stop after this many hits (0 = hit every bullseye until none are left) |
+| `/anvil debug` | off | toggles chat messages for every bullseye seen and every hit (for bug reports) |
 | `/anvil set bullseye auto` | | forget the learned bullseye |
 
 Settings are saved in `config/anvil.json`.

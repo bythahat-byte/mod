@@ -112,8 +112,21 @@ public final class Anvil {
 	static Vec3d blockedSpot;
 	static int goneTicks;
 
+	static boolean debug;
+	static final java.util.Set<Integer> seenIds = new java.util.HashSet<>();
+
 	static boolean wasHit(Seen s) {
 		return blockedSpot != null && s.pos().distanceTo(blockedSpot) < 0.2;
+	}
+
+	static void dbg(String m) {
+		if (debug) {
+			say("[dbg " + ticks + "] " + m, Formatting.GRAY);
+		}
+	}
+
+	static String xyz(Vec3d v) {
+		return String.format(Locale.ROOT, "%.2f %.2f %.2f", v.x, v.y, v.z);
 	}
 	static int lastHitTick = -1000;
 	static Vec3d pendingAim;
@@ -149,6 +162,11 @@ public final class Anvil {
 				.then(literal("start").executes(ctx -> start()))
 				.then(literal("stop").executes(ctx -> {
 					stop("Stopped.");
+					return 1;
+				}))
+				.then(literal("debug").executes(ctx -> {
+					debug = !debug;
+					say("Debug messages " + (debug ? "on" : "off") + ".", Formatting.YELLOW);
 					return 1;
 				}))
 				.then(literal("learn").executes(ctx -> {
@@ -507,6 +525,9 @@ public final class Anvil {
 					continue;
 				}
 			}
+			if (s.id() >= 0 && seenIds.add(s.id())) {
+				dbg("new bullseye #" + s.id() + " at " + xyz(s.pos()));
+			}
 			if (wasHit(s)) {
 				thereStill = true;
 				continue; // already hit this one: each bullseye gets one click
@@ -518,7 +539,12 @@ public final class Anvil {
 		if (blockedSpot != null) {
 			if (thereStill) {
 				goneTicks = 0;
+				if (tick - lastHitTick > 20) {
+					dbg("bullseye at " + xyz(blockedSpot) + " still there 1s after the hit: the hit missed, hitting it again");
+					blockedSpot = null; // the click didn't count: allow another
+				}
 			} else if (++goneTicks >= 3) {
+				dbg("bullseye at " + xyz(blockedSpot) + " gone");
 				blockedSpot = null; // that bullseye is gone
 			}
 		}
@@ -930,6 +956,7 @@ public final class Anvil {
 					pendingAim = null;
 					lastHitAt = null;
 					hitIds.clear();
+					seenIds.clear();
 					blockedSpot = null;
 					go(St.GAME);
 				}
@@ -1059,6 +1086,8 @@ public final class Anvil {
 				lookAt(p, pendingAim);
 				KeyBinding.onKeyPressed(InputUtil.fromTranslationKey(c.options.attackKey.getBoundKeyTranslationKey()));
 				hits++;
+				dbg("hit " + hits + " at " + xyz(pendingAim) + " (#" + pendingId + "), crosshair on "
+						+ (c.crosshairTarget == null ? "nothing" : c.crosshairTarget.getType().name().toLowerCase(Locale.ROOT)));
 				blockedSpot = pendingAim;
 				goneTicks = 0;
 				if (pendingId >= 0) {
@@ -1088,6 +1117,7 @@ public final class Anvil {
 		}
 		// finished: no bullseye for a while after hitting some (or none ever showed up)
 		if ((hits > 0 && tick - lastSeenBullseye > 50) || ticks > 600) {
+			dbg("minigame over: " + hits + " hits, no bullseye for 2.5s");
 			if (hits == 0) {
 				say("No bullseyes showed up. Do /anvil learn and hit them yourself once so I can see what they are.", Formatting.YELLOW);
 			}
