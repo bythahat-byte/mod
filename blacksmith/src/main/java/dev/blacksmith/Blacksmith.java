@@ -88,6 +88,9 @@ public final class Blacksmith implements ClientModInitializer {
 		int x, y, z;
 		transient long readyAt;
 		transient int fails;
+		/** Crucible tongs taken out of this furnace that still have to go back into it. */
+		transient int owed;
+		transient long blockedUntil;
 
 		BlockPos pos() {
 			return new BlockPos(x, y, z);
@@ -108,6 +111,8 @@ public final class Blacksmith implements ClientModInitializer {
 		String crucibleId;
 		/** Item model of the crucible tongs, to tell them from normal tongs when both say "Tongs (Steel x2)". */
 		String crucibleModel;
+		/** Item id and full look of plain "Tongs" and of "Tongs (Crucible)", learned when seen. */
+		String plainId, plainSig, crucibleSig;
 		String oreItem = "minecraft:raw_iron", fuelItem = "minecraft:coal";
 		String oreBlock = "minecraft:raw_iron_block", fuelBlock = "minecraft:coal_block";
 		int waitSeconds = 25;
@@ -162,9 +167,61 @@ public final class Blacksmith implements ClientModInitializer {
 		return !s.isEmpty() && name(s).toLowerCase(Locale.ROOT).contains("tongs");
 	}
 
-	/** The furnace's empty crucible slot placeholder ("Fill Crucible Tongs"). */
+	/** The furnace's "Fill Crucible Tongs" button (the X box at the bottom right). */
 	static boolean isFillSlot(ItemStack s) {
-		return !s.isEmpty() && name(s).toLowerCase(Locale.ROOT).startsWith("fill");
+		if (s.isEmpty() || tongsLike(s) && !name(s).toLowerCase(Locale.ROOT).startsWith("fill")) {
+			return false;
+		}
+		for (String l : lines(s)) {
+			String n = l.toLowerCase(Locale.ROOT);
+			if (n.contains("fill") && n.contains("crucible")) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** The item name and its lore lines. */
+	static List<String> lines(ItemStack st) {
+		List<String> out = new ArrayList<>();
+		if (st.isEmpty()) {
+			return out;
+		}
+		out.add(name(st));
+		net.minecraft.component.type.LoreComponent lore = st.get(DataComponentTypes.LORE);
+		if (lore != null) {
+			for (Text t : lore.lines()) {
+				out.add(t.getString());
+			}
+		}
+		return out;
+	}
+
+	/** Everything about how an item looks: id, model and custom model data. */
+	static String sig(ItemStack s) {
+		return id(s) + "|" + model(s) + "|" + s.get(DataComponentTypes.CUSTOM_MODEL_DATA);
+	}
+
+	/** Remembers what plain "Tongs" and "Tongs (Crucible)" are made of, to tell them apart later. */
+	static void learnTongs(ItemStack s) {
+		if (!tongsLike(s)) {
+			return;
+		}
+		String n = name(s).toLowerCase(Locale.ROOT).trim();
+		boolean changed = false;
+		if (n.equals("tongs") && config.plainSig == null) {
+			config.plainId = id(s);
+			config.plainSig = sig(s);
+			changed = true;
+		} else if (n.contains("crucible") && !n.startsWith("fill") && config.crucibleSig == null) {
+			config.crucibleId = id(s);
+			config.crucibleSig = sig(s);
+			changed = true;
+		}
+		if (changed) {
+			dbg("learned tongs: plain " + config.plainSig + ", crucible " + config.crucibleSig);
+			save();
+		}
 	}
 
 	/**
@@ -177,17 +234,34 @@ public final class Blacksmith implements ClientModInitializer {
 			return false;
 		}
 		String n = name(s).toLowerCase(Locale.ROOT);
-		if (n.trim().equals("tongs") || count(s) > 3) {
+		if (n.trim().equals("tongs")) {
+			learnTongs(s);
+			return false;
+		}
+		if (count(s) > 3) {
 			return false; // plain empty tongs, or more than a crucible holds (x3): normal tongs
 		}
 		if (n.contains("crucible")) {
-			if (config.crucibleId == null) {
-				config.crucibleId = id(s);
-				save();
-			}
+			learnTongs(s);
 			return true;
 		}
-		return id(s).equals(config.crucibleId != null ? config.crucibleId : "minecraft:iron_hoe");
+		String cid = config.crucibleId != null ? config.crucibleId : "minecraft:iron_hoe";
+		if (config.plainId != null && !config.plainId.equals(cid)) {
+			return id(s).equals(cid); // plain and crucible tongs are different items: that decides it
+		}
+		String sg = sig(s);
+		if (sg.equals(config.plainSig)) {
+			return false;
+		}
+		if (sg.equals(config.crucibleSig)) {
+			return true;
+		}
+		for (String l : lines(s)) {
+			if (l.toLowerCase(Locale.ROOT).contains("crucible")) {
+				return true;
+			}
+		}
+		return id(s).equals(cid);
 	}
 
 	static boolean isTongs(ItemStack s) {
@@ -412,7 +486,8 @@ public final class Blacksmith implements ClientModInitializer {
 	private static boolean metalFirst, metalTaken;
 	/** When this furnace visit's menu opened, and how many top-up clicks it has made (to stop a click loop). */
 	private static long visitStart;
-	private static int topUpClicks, takeClicks, fillClicks;
+	private static int topUpClicks, takeClicks, fillClicks, passes, heldAtOpen;
+	private static boolean fillPressed;
 	private static final java.util.Set<Integer> refused = new java.util.HashSet<>();
 	private static final Pattern BAR = Pattern.compile("^\\s*([A-Za-z][A-Za-z ]*?)\\s*:\\s*(\\d+(?:\\.\\d+)?)\\s*$");
 
@@ -491,6 +566,82 @@ public final class Blacksmith implements ClientModInitializer {
 			}
 		}
 		return b.length() == 0 ? "empty" : b.toString();
+	}
+
+	/** A metal bar slot ("Steel: 27.00"). */
+	static boolean isBar(ItemStack st) {
+		return !st.isEmpty() && BAR.matcher(name(st)).find();
+	}
+
+	/** The furnace slot drawn right below another one on screen (same column, next row down), or -1. */
+	static int slotBelow(ScreenHandler h, int slot) {
+		int size = h.slots.size() - 36;
+		if (slot < 0 || slot >= size) {
+			return -1;
+		}
+		net.minecraft.screen.slot.Slot a = h.getSlot(slot);
+		int best = -1, by = Integer.MAX_VALUE;
+		for (int i = 0; i < size; i++) {
+			net.minecraft.screen.slot.Slot b = h.getSlot(i);
+			if (b.x == a.x && b.y > a.y && b.y < by) {
+				by = b.y;
+				best = i;
+			}
+		}
+		return best;
+	}
+
+	/** The coal slot: the one right below the raw iron slot. Falls back to the learned one. */
+	static int coalSlot(ScreenHandler h) {
+		int below = slotBelow(h, config.oreSlot);
+		if (below >= 0 && !isBar(h.getSlot(below).getStack()) && !isFillSlot(h.getSlot(below).getStack())) {
+			if (config.fuelSlot != below) {
+				dbg("coal slot is " + below + " (right below the raw iron slot " + config.oreSlot + ")");
+				config.fuelSlot = below;
+				save();
+			}
+			return below;
+		}
+		return config.fuelSlot;
+	}
+
+	/** The crucible slots: the dark slots under the three metal bars, plus learned ones and any holding crucible tongs. */
+	static List<Integer> crucibleSlots(ScreenHandler h) {
+		int size = h.slots.size() - 36;
+		List<Integer> out = new ArrayList<>();
+		for (int i = 0; i < size; i++) {
+			if (!isBar(h.getSlot(i).getStack())) {
+				continue;
+			}
+			int j = i;
+			while (j >= 0 && isBar(h.getSlot(j).getStack())) {
+				j = slotBelow(h, j); // a bar can be several slots tall
+			}
+			if (j >= 0 && j != config.oreSlot && !isFillSlot(h.getSlot(j).getStack()) && !out.contains(j)) {
+				ItemStack st = h.getSlot(j).getStack();
+				if (st.isEmpty() || isCrucible(st)) {
+					out.add(j);
+				}
+			}
+		}
+		for (int i = 0; i < size; i++) {
+			if (!out.contains(i) && (isCrucible(h.getSlot(i).getStack()) || config.metalSlots.contains(i) && h.getSlot(i).getStack().isEmpty())) {
+				out.add(i);
+			}
+		}
+		out.remove((Integer) config.oreSlot);
+		out.remove((Integer) coalSlot(h));
+		return out;
+	}
+
+	static int fillButton(ScreenHandler h) {
+		int size = h.slots.size() - 36;
+		for (int i = size - 1; i >= 0; i--) {
+			if (isFillSlot(h.getSlot(i).getStack())) {
+				return i;
+			}
+		}
+		return -1;
 	}
 
 	private static String lastPlan = "";
@@ -772,7 +923,16 @@ public final class Blacksmith implements ClientModInitializer {
 			start(Task.POUR, "Pouring into a mold");
 			return;
 		}
-		// 3. get metal from a ready furnace while there are empty molds
+		// 3. put empty crucible tongs back into the furnace they came from
+		Furnace back = haveFilled ? null : owedFurnace(c, inv);
+		if (back != null) {
+			curFurnace = back;
+			dbgPlan("put " + back.owed + " crucible tongs back in the furnace at " + back.pos().toShortString());
+			wantMetal = empty != null;
+			start(Task.SERVICE, "Putting crucible tongs back");
+			return;
+		}
+		// 4. get metal from a ready furnace while there are empty molds
 		Furnace f = nextReadyFurnace(c);
 		if (!haveFilled && empty != null && f != null) {
 			if (needCraft(inv)) {
@@ -941,16 +1101,20 @@ public final class Blacksmith implements ClientModInitializer {
 
 	private static void tickService(MinecraftClient c) {
 		Furnace f = curFurnace;
-		if (stage >= 2 && stage <= 4 && now() - visitStart > 15000) {
+		if (stage >= 2 && stage <= 5 && now() - visitStart > 20000) {
 			// something keeps bouncing back (the server refusing a slot): give up on this furnace for a bit
 			ScreenHandler h = openHandler(c);
-			if (h != null && !h.getCursorStack().isEmpty() && now() - visitStart < 17000 && stow(c, h, false)) {
+			if (h != null && !h.getCursorStack().isEmpty() && now() - visitStart < 22000 && stow(c, h, false)) {
 				wait = 4;
 				return;
+			}
+			if (h != null) {
+				f.owed = Math.max(0, f.owed + cruciblesHeld(h) - heldAtOpen);
 			}
 			closeScreen(c);
 			say("The furnace at " + f.pos().toShortString() + " kept refusing what I gave it. Skipping it for a minute.", Formatting.YELLOW);
 			f.readyAt = now() + 60000;
+			f.blockedUntil = now() + 60000;
 			done(10);
 			return;
 		}
@@ -988,6 +1152,9 @@ public final class Blacksmith implements ClientModInitializer {
 					topUpClicks = 0;
 					takeClicks = 0;
 					fillClicks = 0;
+					fillPressed = false;
+					passes = 0;
+					heldAtOpen = cruciblesHeld(openHandler(c));
 					refused.clear();
 					wait = human(4, 8);
 					return;
@@ -996,6 +1163,7 @@ public final class Blacksmith implements ClientModInitializer {
 					dbg("the furnace at " + f.pos().toShortString() + " didn't open");
 					if (++f.fails >= 3) {
 						f.readyAt = now() + 60000;
+						f.blockedUntil = now() + 60000;
 						f.fails = 0;
 					}
 					done(10);
@@ -1018,13 +1186,17 @@ public final class Blacksmith implements ClientModInitializer {
 					return;
 				}
 				int size = h.slots.size() - 36;
-				if (takeClicks < 6) {
+				if (takeClicks < 9) {
 					for (int i = 0; i < size; i++) {
 						ItemStack st = h.getSlot(i).getStack();
 						if (isCrucible(st) && count(st) > 0 && !refused.contains(i)) {
 							dbg("taking " + name(st) + " from slot " + i);
 							takeClicks++;
-							refused.add(i); // one go per slot per visit
+							refused.add(i); // one go per slot per pass
+							if (!config.metalSlots.contains(i)) {
+								config.metalSlots.add(i);
+								save();
+							}
 							click(c, h, i, 0, SlotActionType.PICKUP);
 							wait = human(4, 7);
 							return;
@@ -1035,7 +1207,7 @@ public final class Blacksmith implements ClientModInitializer {
 				stage = 3;
 			}
 			case 3 -> {
-				// 2. put an empty "Tongs (Crucible)" into every free crucible slot ("Fill Crucible Tongs")
+				// 2. put empty "Tongs (Crucible)" into the free crucible slots under the bars
 				ScreenHandler h = openHandler(c);
 				if (h == null) {
 					done(5);
@@ -1048,17 +1220,23 @@ public final class Blacksmith implements ClientModInitializer {
 					wait = human(3, 6);
 					return;
 				}
+				List<Integer> slots = crucibleSlots(h);
 				int free = -1;
-				for (int i = 0; i < size && free < 0; i++) {
-					if (isFillSlot(h.getSlot(i).getStack()) && !refused.contains(i)) {
+				for (int i : slots) {
+					if (free < 0 && h.getSlot(i).getStack().isEmpty() && !refused.contains(i)) {
 						free = i;
 					}
 				}
-				if (free < 0 || fillClicks >= 6) {
+				// empties owed to other furnaces go back to those, not in here
+				int empties = emptyCrucibles(h) - owedElsewhere(f);
+				if (free < 0 || fillClicks >= 6 || (cur.isEmpty() && empties <= 0)) {
 					if (!cur.isEmpty()) {
 						stow(c, h, true);
 						wait = human(3, 6);
 						return;
+					}
+					if (fillClicks == 0 && passes == 0) {
+						dbg("crucible slots " + slots + (free < 0 ? " (none free)" : "") + ", empty crucible tongs to put in: " + Math.max(0, empties));
 					}
 					stage = 4;
 					return;
@@ -1072,7 +1250,6 @@ public final class Blacksmith implements ClientModInitializer {
 						}
 					}
 					if (from < 0) {
-						dbg("no empty crucible tongs left to put in");
 						stage = 4;
 						return;
 					}
@@ -1087,15 +1264,50 @@ public final class Blacksmith implements ClientModInitializer {
 				wait = human(4, 7);
 			}
 			case 4 -> {
-				// 3. top up raw iron and coal, then close
+				// 3. click "Fill Crucible Tongs" (bottom right) if there are crucible tongs waiting in the slots
 				ScreenHandler h = openHandler(c);
 				if (h == null) {
 					done(5);
 					return;
 				}
-				if (topUpClicks < 8 && (topUp(c, h, config.oreSlot, config.oreItem) || topUp(c, h, config.fuelSlot, config.fuelItem))) {
+				if (!h.getCursorStack().isEmpty()) {
+					stow(c, h, true);
+					wait = human(3, 6);
+					return;
+				}
+				boolean waiting = false;
+				for (int i : crucibleSlots(h)) {
+					ItemStack st = h.getSlot(i).getStack();
+					waiting |= isCrucible(st) && count(st) < 3;
+				}
+				int button = fillButton(h);
+				if (waiting && !fillPressed && button >= 0) {
+					dbg("clicking Fill Crucible Tongs (slot " + button + ")");
+					fillPressed = true;
+					click(c, h, button, 0, SlotActionType.PICKUP);
+					stage = 2; // take any that filled straight away
+					passes++;
+					wait = human(10, 14);
+					return;
+				}
+				if (waiting && button < 0 && !fillPressed) {
+					dbg("no Fill Crucible Tongs button found: " + furnaceSummary(h));
+					fillPressed = true;
+				}
+				refused.clear();
+				stage = 5;
+			}
+			case 5 -> {
+				// 4. top up raw iron and coal (coal goes right below the raw iron), then close
+				ScreenHandler h = openHandler(c);
+				if (h == null) {
+					done(5);
+					return;
+				}
+				int coal = coalSlot(h);
+				if (topUpClicks < 8 && (topUp(c, h, config.oreSlot, config.oreItem) || topUp(c, h, coal, config.fuelItem))) {
 					topUpClicks++; // a full furnace refuses more, so don't keep trying forever
-					dbg("top-up click " + topUpClicks + ", cursor now " + name(h.getCursorStack()));
+					dbg("top-up click " + topUpClicks + " (raw iron slot " + config.oreSlot + ", coal slot " + coal + "), cursor now " + name(h.getCursorStack()));
 					wait = human(3, 6);
 					return;
 				}
@@ -1104,12 +1316,63 @@ public final class Blacksmith implements ClientModInitializer {
 					wait = human(3, 6);
 					return;
 				}
-				dbg("furnace done (took " + takeClicks + ", put in " + fillClicks + ", top-up clicks " + topUpClicks + "), back in " + config.waitSeconds + "s");
+				int heldNow = cruciblesHeld(h);
+				f.owed = Math.max(0, f.owed + heldNow - heldAtOpen);
+				if (f.owed > 0 && heldNow == heldAtOpen && fillClicks == 0) {
+					f.owed = 0; // came to put tongs back but there was no free slot: stop coming back for them
+				}
+				dbg("furnace done (took " + takeClicks + ", put in " + fillClicks + ", top-up clicks " + topUpClicks + ", owes back " + f.owed + "), back in " + config.waitSeconds + "s");
 				closeScreen(c);
 				f.readyAt = now() + config.waitSeconds * 1000L;
 				done(human(4, 8));
 			}
 		}
+	}
+
+	/** Crucible tongs (empty or filled) in the player part of an open menu, plus the cursor. */
+	static int cruciblesHeld(ScreenHandler h) {
+		int size = h.slots.size() - 36, n = isCrucible(h.getCursorStack()) ? 1 : 0;
+		for (int i = size; i < size + 36; i++) {
+			n += isCrucible(h.getSlot(i).getStack()) ? 1 : 0;
+		}
+		return n;
+	}
+
+	static int emptyCrucibles(ScreenHandler h) {
+		int size = h.slots.size() - 36, n = 0;
+		for (int i = size; i < size + 36; i++) {
+			ItemStack st = h.getSlot(i).getStack();
+			n += isCrucible(st) && count(st) == 0 ? 1 : 0;
+		}
+		return n;
+	}
+
+	static int owedElsewhere(Furnace f) {
+		int n = 0;
+		for (Furnace o : config.furnaces) {
+			n += o == f ? 0 : o.owed;
+		}
+		return n;
+	}
+
+	/** A furnace that crucible tongs were taken from, to put the empty ones back into. */
+	static Furnace owedFurnace(MinecraftClient c, PlayerInventory inv) {
+		if (findInv(inv, s -> isCrucible(s) && count(s) == 0) < 0) {
+			return null;
+		}
+		Furnace best = null;
+		double bd = 1e18;
+		Vec3d me = c.player.getEyePos();
+		for (Furnace f : config.furnaces) {
+			if (f.owed > 0 && now() >= f.blockedUntil) {
+				double d = Vec3d.ofCenter(f.pos()).squaredDistanceTo(me);
+				if (d < bd) {
+					bd = d;
+					best = f;
+				}
+			}
+		}
+		return best;
 	}
 
 	private static void tickPour(MinecraftClient c) {

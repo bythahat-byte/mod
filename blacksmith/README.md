@@ -24,11 +24,15 @@ then `/smith start` (or bind the toggle key in Controls). It:
 - crafts raw iron blocks / coal blocks into items when you run low,
 - at each furnace, in this order:
   1. takes out any crucible tongs that have filled up ("Tongs (Steel x3)" etc.), so no metal goes to waste,
-  2. puts an empty "Tongs (Crucible)" into every free crucible slot ("Fill Crucible Tongs") so it fills up,
-  3. tops up raw iron and coal, then closes it and comes back after the furnace time,
-- pours the filled crucible tongs into empty ingot casts one by one (3 per pair),
-- once no molds are empty, picks the cast metal up with tongs (one metal per pair: cast iron and slag share,
-  steel needs its own),
+  2. puts empty "Tongs (Crucible)" into the free dark slots under the three bars,
+  3. clicks "Fill Crucible Tongs" (the X box at the bottom right), and takes out any that filled straight away,
+  4. tops up raw iron and coal (coal goes in the slot right below the raw iron), then closes it and comes back
+     after the furnace time,
+- pours the filled crucible tongs into empty ingot casts one by one (3 per pair), remembering which metal went
+  into each cast,
+- takes the empty crucible tongs back to the furnace they came from,
+- once no molds are empty, picks the cast metal up with normal tongs of the same metal, or empty tongs (casts
+  with cast iron or slag need cast iron tongs, casts with steel need steel tongs),
 - puts tongs that reach x64 in the chest and takes out an empty pair.
 
 Settings: `/smith wait <seconds>` (furnace time, default 25), `/smith cool <seconds>` (mold cooling before
