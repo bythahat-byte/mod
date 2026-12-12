@@ -110,6 +110,8 @@ public final class Blacksmith implements ClientModInitializer {
 		String oreBlock = "minecraft:raw_iron_block", fuelBlock = "minecraft:coal_block";
 		int waitSeconds = 25;
 		int coolSeconds = 8;
+		/** Take the metal out before adding raw iron when a furnace bar is over this ("Steel: 27.00"). */
+		double metalFirstAbove = 3;
 		int target = 64;
 		/** Top a furnace's raw iron / coal back up when it has fewer than this. */
 		int topUpBelow = 40;
@@ -384,6 +386,36 @@ public final class Blacksmith implements ClientModInitializer {
 	private static int timer;
 	private static Furnace curFurnace;
 	private static boolean wantMetal;
+	/** This visit: metal is being taken before topping up (a bar was over the limit), and whether it's been done. */
+	private static boolean metalFirst, metalTaken;
+	private static final Pattern BAR = Pattern.compile("^\\s*([A-Za-z][A-Za-z ]*?)\\s*:\\s*(\\d+(?:\\.\\d+)?)\\s*$");
+
+	/** The fullest metal bar in an open furnace ("Steel: 27.00"), from the item names or lore in its slots. */
+	static double fullestBar(ScreenHandler h) {
+		double best = 0;
+		int size = h.slots.size() - 36;
+		for (int i = 0; i < size; i++) {
+			ItemStack st = h.getSlot(i).getStack();
+			if (st.isEmpty()) {
+				continue;
+			}
+			List<String> lines = new ArrayList<>();
+			lines.add(name(st));
+			net.minecraft.component.type.LoreComponent lore = st.get(DataComponentTypes.LORE);
+			if (lore != null) {
+				for (Text t : lore.lines()) {
+					lines.add(t.getString());
+				}
+			}
+			for (String l : lines) {
+				Matcher m = BAR.matcher(l);
+				if (m.find()) {
+					best = Math.max(best, Double.parseDouble(m.group(2)));
+				}
+			}
+		}
+		return best;
+	}
 	private static int metalIdx;
 	private static Mold curMold;
 	private static int heldSlot;
@@ -847,6 +879,8 @@ public final class Blacksmith implements ClientModInitializer {
 			case 1 -> {
 				if (openHandler(c) != null) {
 					stage = 2;
+					metalFirst = false;
+					metalTaken = false;
 					wait = human(4, 8);
 					return;
 				}
@@ -864,6 +898,13 @@ public final class Blacksmith implements ClientModInitializer {
 					done(5);
 					return;
 				}
+				if (!metalTaken && !metalFirst && !config.metalSlots.isEmpty() && fullestBar(h) > config.metalFirstAbove) {
+					// metal is waiting in the furnace: take it before adding more raw iron so none is wasted
+					metalFirst = true;
+					metalIdx = 0;
+					stage = 3;
+					return;
+				}
 				if (topUp(c, h, config.oreSlot, config.oreItem) || topUp(c, h, config.fuelSlot, config.fuelItem)) {
 					wait = human(3, 6);
 					return;
@@ -873,7 +914,7 @@ public final class Blacksmith implements ClientModInitializer {
 					wait = human(3, 6);
 					return;
 				}
-				if (!wantMetal || config.metalSlots.isEmpty()) {
+				if (!wantMetal || config.metalSlots.isEmpty() || metalTaken) {
 					closeScreen(c);
 					f.readyAt = now() + config.waitSeconds * 1000L;
 					done(human(4, 8));
@@ -894,6 +935,12 @@ public final class Blacksmith implements ClientModInitializer {
 						wait = 3;
 						return;
 					}
+					if (metalFirst) {
+						metalFirst = false;
+						metalTaken = true;
+						stage = 2; // now top it up
+						return;
+					}
 					closeScreen(c);
 					f.readyAt = now() + 8000;
 					done(human(4, 8));
@@ -910,6 +957,13 @@ public final class Blacksmith implements ClientModInitializer {
 						}
 					}
 					if (from < 0) {
+						if (metalFirst) {
+							say("No empty crucible tongs to take the metal with: topping up anyway.", Formatting.YELLOW);
+							metalFirst = false;
+							metalTaken = true;
+							stage = 2;
+							return;
+						}
 						closeScreen(c);
 						fail("No empty crucible tongs to fill.");
 						return;
@@ -949,6 +1003,13 @@ public final class Blacksmith implements ClientModInitializer {
 				stage = 3;
 			}
 			case 5 -> {
+				if (metalFirst) {
+					metalFirst = false;
+					metalTaken = true;
+					stage = 2; // took the metal: now top the furnace up
+					wait = human(3, 6);
+					return;
+				}
 				closeScreen(c);
 				f.readyAt = now() + 5000; // go round the other furnaces before coming back to this one
 				done(human(4, 8));
@@ -1490,6 +1551,11 @@ public final class Blacksmith implements ClientModInitializer {
 				})))
 				.then(literal("cool").then(argument("seconds", IntegerArgumentType.integer(0, 600)).executes(ctx -> {
 					config.coolSeconds = IntegerArgumentType.getInteger(ctx, "seconds");
+					save();
+					return status(ctx.getSource());
+				})))
+				.then(literal("metalfirst").then(argument("above", IntegerArgumentType.integer(0, 1000)).executes(ctx -> {
+					config.metalFirstAbove = IntegerArgumentType.getInteger(ctx, "above");
 					save();
 					return status(ctx.getSource());
 				})))
