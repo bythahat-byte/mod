@@ -73,6 +73,8 @@ public final class Anvil {
 		int[] cauldron;
 		double[] cauldronAim;
 		int[] chest;
+		/** Where you stand to use the anvil: right up against it, looking down on it. */
+		double[] stand;
 		String tab = "armor";
 		String item = "armor plate";
 		String hopper = "master";
@@ -94,7 +96,7 @@ public final class Anvil {
 
 	static St st = St.IDLE;
 	static boolean learning;
-	static int ticks, tick, tries, hits, made;
+	static int ticks, tick, tries, hits, made, walkTicks;
 	/** When the last menu click happened (ticks in this state), -1 for none. */
 	static int clickedAt = -1;
 	static long lastSeenBullseye;
@@ -151,6 +153,13 @@ public final class Anvil {
 						.then(literal("anvil").executes(ctx -> setLooked("anvil")))
 						.then(literal("cauldron").executes(ctx -> setLooked("cauldron")))
 						.then(literal("chest").executes(ctx -> setLooked("chest")))
+						.then(literal("stand").executes(ctx -> {
+							ClientPlayerEntity me = MinecraftClient.getInstance().player;
+							config.stand = new double[]{me.getX(), me.getY(), me.getZ()};
+							save();
+							say("I'll stand here to use the anvil.", Formatting.GREEN);
+							return 1;
+						}))
 						.then(literal("tab").then(argument("name", StringArgumentType.greedyString()).executes(ctx -> {
 							config.tab = StringArgumentType.getString(ctx, "name").toLowerCase(Locale.ROOT).trim();
 							save();
@@ -498,6 +507,7 @@ public final class Anvil {
 		}
 		learning = false;
 		made = 0;
+		walkTicks = 0;
 		go(St.OPEN);
 		say("Started. /anvil stop to stop.", Formatting.GREEN);
 		return 1;
@@ -509,6 +519,7 @@ public final class Anvil {
 		st = St.IDLE;
 		if (c.options != null) {
 			Blacksmith.release(c);
+			c.options.sneakKey.setPressed(false);
 		}
 		if (was && c.player != null && c.currentScreen instanceof HandledScreen<?> && !(c.currentScreen instanceof InventoryScreen)) {
 			c.player.closeHandledScreen();
@@ -552,6 +563,38 @@ public final class Anvil {
 		}
 		c.interactionManager.interactBlock(p, Hand.MAIN_HAND, hit);
 		p.swingHand(Hand.MAIN_HAND);
+	}
+
+	/** Where to stand: the spot you used it from, else just beside the anvil on your side. */
+	static Vec3d standPos(ClientPlayerEntity p) {
+		if (config.stand != null) {
+			return vec(config.stand);
+		}
+		Vec3d a = Vec3d.ofBottomCenter(pos(config.anvil));
+		double dx = p.getX() - a.x, dz = p.getZ() - a.z;
+		return Math.abs(dx) > Math.abs(dz) ? a.add(Math.signum(dx) * 0.85, 0, 0) : a.add(0, 0, Math.signum(dz) * 0.85);
+	}
+
+	/** Walks up against the anvil. True once there. */
+	static boolean approach(MinecraftClient c) {
+		ClientPlayerEntity p = c.player;
+		Vec3d g = standPos(p);
+		double dx = g.x - p.getX(), dz = g.z - p.getZ(), d = Math.hypot(dx, dz);
+		if (d <= 0.3) {
+			c.options.forwardKey.setPressed(false);
+			c.options.sneakKey.setPressed(false);
+			return true;
+		}
+		if (d > 1.2) {
+			c.options.sneakKey.setPressed(false);
+			Blacksmith.walkTo(c, new Vec3d(g.x, g.y + p.getStandingEyeHeight(), g.z), 1.0);
+			return false;
+		}
+		// close: face the spot and creep onto it
+		p.setYaw((float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0));
+		c.options.sneakKey.setPressed(true);
+		c.options.forwardKey.setPressed(true);
+		return false;
 	}
 
 	static Vec3d anvilAim() {
@@ -684,9 +727,15 @@ public final class Anvil {
 					}
 					return;
 				}
-				if (ticks == 2 && p.getEyePos().distanceTo(anvilAim()) > 3.8) {
-					if (!Blacksmith.walkTo(c, anvilAim(), 2.8)) {
-						ticks = 1; // walk back to the anvil first
+				if (ticks == 2) {
+					if (!approach(c)) {
+						ticks = 1; // get up against the anvil first
+						if (++walkTicks > 400) {
+							stop("Stopped: couldn't get to the anvil.");
+						}
+					} else {
+						walkTicks = 0;
+						lookAt(p, anvilAim());
 					}
 					return;
 				}
@@ -804,6 +853,10 @@ public final class Anvil {
 					stop("Stopped: you need a hammer.");
 					return;
 				}
+				if (ticks == 3 && !approach(c)) {
+					ticks = 2;
+					return;
+				}
 				if (ticks == 4) {
 					lookAt(p, anvilAim());
 					return;
@@ -822,6 +875,10 @@ public final class Anvil {
 			case PICKUP -> {
 				if (ticks == 2 && !holdItem(c, s -> plainTongs(s) && metalIn(s) == 0)) {
 					stop("Stopped: you need an empty pair of tongs to pick it up.");
+					return;
+				}
+				if (ticks == 3 && !approach(c)) {
+					ticks = 2;
 					return;
 				}
 				if (ticks == 5) {

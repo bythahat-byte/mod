@@ -50,6 +50,8 @@ Run `/anvil learn` and do one round by hand. It learns the anvil (the block you 
 
 You can also set things yourself. Look at each block and run `/anvil set anvil`, `/anvil set cauldron` or `/anvil set chest`.
 
+The bot uses the anvil from right up against it, looking down on it. It stands where you were when you set the anvil (in `/anvil learn` or `/anvil set anvil`). To pick a different spot, stand there and run `/anvil set stand`.
+
 ### Run
 
 Have tongs with metal, empty tongs and a hammer on you. Then run `/anvil start`. `/anvil stop` stops it, and `/anvil` shows what it knows.
