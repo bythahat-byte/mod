@@ -108,12 +108,8 @@ public final class Anvil {
 	static final java.util.Map<Integer, Vec3d> hitIds = new java.util.HashMap<>();
 	static int pendingId = -1;
 
+	/** The original rule: skip only the bullseye just hit, for a moment, so it can disappear. */
 	static boolean wasHit(Seen s) {
-		if (s.id() >= 0) {
-			Vec3d at = hitIds.get(s.id());
-			return at != null && at.distanceTo(s.pos()) < 0.3;
-		}
-		// particles have no id: skip the spot just hit for a moment
 		return lastHitAt != null && tick - lastHitTick < 14 && s.pos().distanceTo(lastHitAt) < 0.2;
 	}
 	static int lastHitTick = -1000;
@@ -1076,7 +1072,7 @@ public final class Anvil {
 			return;
 		}
 		// finished: no bullseye for a while after hitting some (or none ever showed up)
-		if ((hits > 0 && tick - lastSeenBullseye > 80) || ticks > 900) {
+		if ((hits > 0 && tick - lastSeenBullseye > 50) || ticks > 600) {
 			if (hits == 0) {
 				say("No bullseyes showed up. Do /anvil learn and hit them yourself once so I can see what they are.", Formatting.YELLOW);
 			}
