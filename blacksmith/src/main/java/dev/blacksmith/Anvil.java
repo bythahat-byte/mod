@@ -80,6 +80,8 @@ public final class Anvil {
 		int metalPer = 4;
 		/** Put the finished items in the chest once you have this many. */
 		int storeEvery = 1;
+		/** Ticks to wait before each click in a menu (20 = 1 second), so a laggy server keeps up. */
+		int clickDelay = 20;
 		/** What the bullseye is ("p:minecraft:end_rod", "e:minecraft:text_display"...), learned with /anvil learn. */
 		String bullseye;
 	}
@@ -93,6 +95,8 @@ public final class Anvil {
 	static St st = St.IDLE;
 	static boolean learning;
 	static int ticks, tick, tries, hits, made;
+	/** When the last menu click happened (ticks in this state), -1 for none. */
+	static int clickedAt = -1;
 	static long lastSeenBullseye;
 	static Vec3d lastHitAt;
 	static int lastHitTick = -1000;
@@ -169,6 +173,11 @@ public final class Anvil {
 						})))
 						.then(literal("store").then(argument("every", IntegerArgumentType.integer(1, 64)).executes(ctx -> {
 							config.storeEvery = IntegerArgumentType.getInteger(ctx, "every");
+							save();
+							return status();
+						})))
+						.then(literal("delay").then(argument("ticks", IntegerArgumentType.integer(0, 200)).executes(ctx -> {
+							config.clickDelay = IntegerArgumentType.getInteger(ctx, "ticks");
 							save();
 							return status();
 						})))
@@ -284,11 +293,11 @@ public final class Anvil {
 	}
 
 	static int status() {
-		say(String.format(Locale.ROOT, "anvil %s, cauldron %s, chest %s | menu: \"%s\" > \"%s\" > \"%s\" | %d metal each, store every %d | bullseye: %s%s",
+		say(String.format(Locale.ROOT, "anvil %s, cauldron %s, chest %s | menu: \"%s\" > \"%s\" > \"%s\" | %d metal each, store every %d, click delay %d ticks | bullseye: %s%s",
 				config.anvil == null ? "not set" : pos(config.anvil).toShortString(),
 				config.cauldron == null ? "not set" : pos(config.cauldron).toShortString(),
 				config.chest == null ? "not set" : pos(config.chest).toShortString(),
-				config.tab, config.item, config.hopper, config.metalPer, config.storeEvery,
+				config.tab, config.item, config.hopper, config.metalPer, config.storeEvery, config.clickDelay,
 				config.bullseye == null ? "auto" : config.bullseye, st == St.IDLE ? "" : " | running: " + st.name().toLowerCase(Locale.ROOT)), Formatting.YELLOW);
 		return 1;
 	}
@@ -513,6 +522,7 @@ public final class Anvil {
 		st = s;
 		ticks = 0;
 		tries = 0;
+		clickedAt = -1;
 	}
 
 	static boolean screenOpen(MinecraftClient c) {
@@ -604,6 +614,15 @@ public final class Anvil {
 		return Blacksmith.countInv(inv, Anvil::isMade);
 	}
 
+	static boolean hasNamed(MinecraftClient c, String text) {
+		for (Slot s : c.player.currentScreenHandler.slots) {
+			if (s.inventory != c.player.getInventory() && s.hasStack() && lower(s.getStack()).contains(text)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/** Clicks the first slot (outside your inventory) whose item name contains text. */
 	static boolean clickNamed(MinecraftClient c, String text) {
 		ScreenHandler h = c.player.currentScreenHandler;
@@ -692,24 +711,31 @@ public final class Anvil {
 					go(St.OPEN);
 					return;
 				}
-				if (ticks < 6) {
+				int d = Math.max(config.clickDelay, 4);
+				if (ticks < d) {
 					return; // let the menu fill in
 				}
 				if (inHopper(c)) {
 					go(St.HOPPER);
 					return;
 				}
-				if (clickNamed(c, config.item)) {
-					go(St.MENU_ITEM); // already on the right page
-					ticks = 100;
+				if (hasNamed(c, config.item)) {
+					go(St.MENU_ITEM); // on the right page: click it after the delay
 					return;
 				}
-				if (ticks == 6 && !clickNamed(c, config.tab)) {
-					stop("Stopped: no \"" + config.tab + "\" tab in the anvil menu. It has: " + menuItems(c) + " (/anvil set tab <name>)");
+				if (clickedAt < 0) {
+					if (!clickNamed(c, config.tab)) {
+						if (ticks > d + 40) {
+							stop("Stopped: no \"" + config.tab + "\" tab in the anvil menu. It has: " + menuItems(c) + " (/anvil set tab <name>)");
+						}
+						return;
+					}
+					clickedAt = ticks;
 					return;
 				}
-				if (ticks > 14) {
-					go(St.MENU_ITEM);
+				if (ticks - clickedAt > d + 60) {
+					stop("Stopped: no \"" + config.item + "\" after opening the \"" + config.tab + "\" tab. It has: " + menuItems(c)
+							+ " (/anvil set item <name>)");
 				}
 			}
 			case MENU_ITEM -> {
@@ -721,13 +747,17 @@ public final class Anvil {
 					go(St.HOPPER);
 					return;
 				}
-				if (ticks == 2 || ticks == 101) {
+				int d = Math.max(config.clickDelay, 4);
+				if (ticks == d || (clickedAt >= 0 && ticks - clickedAt == d + 60)) {
 					if (!clickNamed(c, config.item)) {
 						stop("Stopped: no \"" + config.item + "\" in the anvil menu. It has: " + menuItems(c) + " (/anvil set item <name>)");
+						return;
 					}
+					tries++;
+					clickedAt = ticks;
 					return;
 				}
-				if (ticks > 140 || (ticks > 40 && ticks < 100)) {
+				if (tries >= 2 && ticks - clickedAt > d + 60) {
 					stop("Stopped: picking \"" + config.item + "\" didn't do anything.");
 				}
 			}
@@ -736,21 +766,31 @@ public final class Anvil {
 					go(St.START_HIT);
 					return;
 				}
-				if (ticks == 6 || ticks == 26) {
-					Slot m = hopperSlot(c);
+				int d = Math.max(config.clickDelay, 4);
+				if (ticks < d) {
+					return; // let the hopper fill in
+				}
+				Slot m = hopperSlot(c);
+				if (clickedAt < 0) {
 					if (m == null) {
-						if (ticks == 26) {
-							say("Clicked \"" + config.hopper + "\" in the Item Hopper.", Formatting.GRAY);
-							return; // it's gone, so the first click worked
+						if (ticks > d + 60) {
+							stop("Stopped: no \"" + config.hopper + "\" in the Item Hopper. It has: " + menuItems(c)
+									+ " (/anvil set hammer <name>)");
 						}
-						stop("Stopped: no \"" + config.hopper + "\" in the Item Hopper. It has: " + menuItems(c)
-								+ " (/anvil set hammer <name>)");
 						return;
 					}
 					Blacksmith.click(c, p.currentScreenHandler, m.id, 0, SlotActionType.PICKUP);
+					clickedAt = ticks;
 					return;
 				}
-				if (ticks > 60) {
+				int since = ticks - clickedAt;
+				if (m != null && since >= d + 20 && tries < 2) {
+					tries++; // still there: the click got lost, try again
+					Blacksmith.click(c, p.currentScreenHandler, m.id, 0, SlotActionType.PICKUP);
+					clickedAt = ticks;
+					return;
+				}
+				if (since > d + 40) {
 					p.closeHandledScreen();
 					go(St.START_HIT);
 				}
