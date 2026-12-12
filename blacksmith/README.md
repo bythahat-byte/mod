@@ -10,6 +10,7 @@ Runs the blacksmith plugin's crucible furnaces, molds and tongs on mc.mvndicraft
 2. Click the slot that gives you filled crucible tongs (it learns that slot, for each metal you take).
 3. Right-click the molds with the crucible tongs (it learns each mold that takes metal).
    Faster: look at one mold and `/smith molds scan` to add every mold like it.
+   Same for furnaces: look at one crucible furnace and `/smith furnaces scan` to add every furnace like it in the row.
 4. Pick the metal up with tongs, then put a full pair in the chest (it learns the chest).
    Or look at the chest and `/smith set chest`.
 
@@ -31,7 +32,7 @@ then `/smith start` (or bind the toggle key in Controls). It:
 - puts tongs that reach x64 in the chest and takes out an empty pair.
 
 Settings: `/smith wait <seconds>` (furnace time, default 25), `/smith cool <seconds>` (mold cooling before
-pickup, default 8), `/smith target <n>` (full tongs, default 64). `/smith debug` shows each furnace click in chat. Config: `config/blacksmith.json`.
+pickup, default 8), `/smith target <n>` (full tongs, default 64). `/smith debug` turns on grey chat lines for every decision (what it's going to do next and why), what's in each furnace when it opens, each click it makes there, and each pour and pickup. Config: `config/blacksmith.json`.
 
 ## Anvil (forging armor plates)
 

@@ -455,6 +455,54 @@ public final class Blacksmith implements ClientModInitializer {
 
 	static boolean debug;
 
+	/** Blocks with the same state as ref, at the same height, within 24 blocks. */
+	static List<BlockPos> sameBlocks(MinecraftClient c, BlockPos ref) {
+		List<BlockPos> out = new ArrayList<>();
+		net.minecraft.block.BlockState want = c.world.getBlockState(ref);
+		for (int dx = -24; dx <= 24; dx++) {
+			for (int dz = -24; dz <= 24; dz++) {
+				BlockPos b = ref.add(dx, 0, dz);
+				if (c.world.getBlockState(b).equals(want)) {
+					out.add(b);
+				}
+			}
+		}
+		return out;
+	}
+
+	static String xyz(Vec3d v) {
+		return String.format(Locale.ROOT, "%.1f %.1f %.1f", v.x, v.y, v.z);
+	}
+
+	/** What's in an open furnace: "slot: item" for each filled furnace slot. */
+	static String furnaceSummary(ScreenHandler h) {
+		if (h == null) {
+			return "?";
+		}
+		StringBuilder b = new StringBuilder();
+		int size = h.slots.size() - 36;
+		for (int i = 0; i < size; i++) {
+			ItemStack st = h.getSlot(i).getStack();
+			if (!st.isEmpty()) {
+				b.append(b.length() == 0 ? "" : ", ").append(i).append(": ").append(name(st));
+				if (st.getCount() > 1) {
+					b.append(" x").append(st.getCount());
+				}
+			}
+		}
+		return b.length() == 0 ? "empty" : b.toString();
+	}
+
+	private static String lastPlan = "";
+
+	/** Debug line for a plan decision, only when it changes (so waiting doesn't spam). */
+	static void dbgPlan(String m) {
+		if (!m.equals(lastPlan)) {
+			lastPlan = m;
+			dbg("plan: " + m);
+		}
+	}
+
 	static void dbg(String m) {
 		if (debug) {
 			say("[dbg] " + m, Formatting.GRAY);
@@ -711,6 +759,7 @@ public final class Blacksmith implements ClientModInitializer {
 				fail("Tongs are full but no chest is set. Put one pair of full tongs in the chest during /smith learn, or look at it and /smith set chest.");
 				return;
 			}
+			dbgPlan("tongs are full: to the chest");
 			start(Task.DEPOSIT, "Putting full tongs in the chest");
 			return;
 		}
@@ -719,6 +768,7 @@ public final class Blacksmith implements ClientModInitializer {
 		Mold empty = nextEmptyMold(c);
 		if (haveFilled && empty != null) {
 			curMold = empty;
+			dbgPlan("pour into the mold at " + xyz(empty.pos()));
 			start(Task.POUR, "Pouring into a mold");
 			return;
 		}
@@ -729,6 +779,7 @@ public final class Blacksmith implements ClientModInitializer {
 				return;
 			}
 			curFurnace = f;
+			dbgPlan("furnace at " + f.pos().toShortString() + " (empty molds waiting)");
 			wantMetal = true;
 			start(Task.SERVICE, "Getting metal from a crucible furnace");
 			return;
@@ -737,6 +788,7 @@ public final class Blacksmith implements ClientModInitializer {
 		Mold cool = nextCoolMold(c, null);
 		if (cool != null) {
 			curMold = cool;
+			dbgPlan("pick up " + (cool.metal == null ? "metal" : cool.metal) + " at " + xyz(cool.pos()));
 			start(Task.COLLECT, "Picking up cast metal");
 			return;
 		}
@@ -746,11 +798,13 @@ public final class Blacksmith implements ClientModInitializer {
 				return;
 			}
 			curFurnace = f;
+			dbgPlan("furnace at " + f.pos().toShortString() + " (top up while waiting)");
 			wantMetal = empty != null;
 			start(Task.SERVICE, "Topping up a crucible furnace");
 			return;
 		}
 		status = haveFilled ? "Waiting for molds to cool" : "Waiting for the furnaces";
+		dbgPlan(status.toLowerCase(Locale.ROOT) + (empty == null ? " (no empty molds)" : "") + (f == null ? " (no furnace ready)" : ""));
 		release(c);
 		wait = 10;
 	}
@@ -920,11 +974,13 @@ public final class Blacksmith implements ClientModInitializer {
 					return;
 				}
 				openBlock(c, f.pos());
+				dbg("opening the furnace at " + f.pos().toShortString());
 				stage = 1;
 				timer = 0;
 			}
 			case 1 -> {
 				if (openHandler(c) != null) {
+					dbg("furnace open: " + furnaceSummary(openHandler(c)));
 					stage = 2;
 					metalFirst = false;
 					metalTaken = false;
@@ -937,6 +993,7 @@ public final class Blacksmith implements ClientModInitializer {
 					return;
 				}
 				if (timer > 40) {
+					dbg("the furnace at " + f.pos().toShortString() + " didn't open");
 					if (++f.fails >= 3) {
 						f.readyAt = now() + 60000;
 						f.fails = 0;
@@ -1047,6 +1104,7 @@ public final class Blacksmith implements ClientModInitializer {
 					wait = human(3, 6);
 					return;
 				}
+				dbg("furnace done (took " + takeClicks + ", put in " + fillClicks + ", top-up clicks " + topUpClicks + "), back in " + config.waitSeconds + "s");
 				closeScreen(c);
 				f.readyAt = now() + config.waitSeconds * 1000L;
 				done(human(4, 8));
@@ -1091,6 +1149,7 @@ public final class Blacksmith implements ClientModInitializer {
 				heldCount = count(held);
 				String metal = metal(held);
 				if (!useMold(c, m)) {
+					dbg("no mold at " + xyz(m.pos()) + ", skipping it");
 					m.state = 1; // the mold isn't there: skip it
 					m.filledAt = now() + 600000;
 					done(5);
@@ -1103,6 +1162,7 @@ public final class Blacksmith implements ClientModInitializer {
 			case 2 -> {
 				ItemStack held = inv.getStack(heldSlot);
 				boolean poured = held.isEmpty() || !name(held).equals(heldName) || count(held) < heldCount;
+				dbg(poured ? "poured: " + heldName + " -> " + name(held) : "the mold didn't take any (" + heldName + "): it's already full");
 				m.state = 1;
 				m.filledAt = poured ? now() : now() - config.coolSeconds * 1000L; // didn't take any: it was already full
 				if (!poured) {
@@ -1164,6 +1224,7 @@ public final class Blacksmith implements ClientModInitializer {
 			}
 			case 2 -> {
 				ItemStack held = inv.getStack(heldSlot);
+				dbg("pick up at " + xyz(m.pos()) + ": " + heldName + " -> " + name(held));
 				if (count(held) > heldCount || !name(held).equals(heldName)) {
 					m.state = 0;
 					m.metal = null;
@@ -1521,12 +1582,62 @@ public final class Blacksmith implements ClientModInitializer {
 							ctx.getSource().sendFeedback(Text.literal("Mold " + config.molds.size() + " added").formatted(Formatting.GREEN));
 							return 1;
 						})))
+				.then(literal("furnaces").then(literal("scan").executes(ctx -> {
+					// every block like the one you're looking at, at the same height, within 24 blocks
+					MinecraftClient c = MinecraftClient.getInstance();
+					BlockPos ref = lookedBlock(c);
+					if (ref == null) {
+						ctx.getSource().sendError(Text.literal("Look at one crucible furnace."));
+						return 0;
+					}
+					int added = 0;
+					for (BlockPos b : sameBlocks(c, ref)) {
+						boolean known = false;
+						for (Furnace f : config.furnaces) {
+							known |= f.pos().equals(b);
+						}
+						if (!known) {
+							Furnace f = new Furnace();
+							f.x = b.getX();
+							f.y = b.getY();
+							f.z = b.getZ();
+							config.furnaces.add(f);
+							added++;
+						}
+					}
+					save();
+					ctx.getSource().sendFeedback(Text.literal("Added " + added + " furnaces (" + config.furnaces.size() + " total, "
+							+ Registries.BLOCK.getId(c.world.getBlockState(ref).getBlock()) + ")").formatted(Formatting.GREEN));
+					return 1;
+				})))
 				.then(literal("molds").then(literal("scan").executes(ctx -> {
-					// every entity of the same kind as the one you're looking at, at the same height, within 24 blocks
+					// every entity (or block) of the same kind as the one you're looking at, at the same height, within 24 blocks
 					MinecraftClient c = MinecraftClient.getInstance();
 					if (!(c.crosshairTarget instanceof EntityHitResult eh)) {
-						ctx.getSource().sendError(Text.literal("Look at one mold (it has to be an entity for scan; otherwise use /smith add mold on each)."));
-						return 0;
+						BlockPos ref = lookedBlock(c);
+						if (ref == null) {
+							ctx.getSource().sendError(Text.literal("Look at one mold."));
+							return 0;
+						}
+						int added = 0;
+						for (BlockPos b : sameBlocks(c, ref)) {
+							Vec3d p = Vec3d.ofCenter(b);
+							boolean known = false;
+							for (Mold m : config.molds) {
+								known |= m.pos().squaredDistanceTo(p) < 0.25;
+							}
+							if (!known) {
+								Mold m = new Mold();
+								m.x = p.x;
+								m.y = p.y;
+								m.z = p.z;
+								config.molds.add(m);
+								added++;
+							}
+						}
+						save();
+						ctx.getSource().sendFeedback(Text.literal("Added " + added + " molds (" + config.molds.size() + " total, blocks)").formatted(Formatting.GREEN));
+						return 1;
 					}
 					Entity ref = eh.getEntity();
 					String type = Registries.ENTITY_TYPE.getId(ref.getType()).toString();
