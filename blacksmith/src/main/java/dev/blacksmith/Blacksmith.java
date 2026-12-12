@@ -117,6 +117,8 @@ public final class Blacksmith implements ClientModInitializer {
 		String crucibleModel;
 		/** Item id and full look of plain "Tongs" and of "Tongs (Crucible)", learned when seen. */
 		String plainId, plainSig, crucibleSig;
+		/** Looks (sig) seen on normal tongs (after picking metal up from a mold) and on crucible tongs (taken from a furnace). */
+		List<String> plainSigs = new ArrayList<>(), crucibleSigs = new ArrayList<>();
 		String oreItem = "minecraft:raw_iron", fuelItem = "minecraft:coal";
 		String oreBlock = "minecraft:raw_iron_block", fuelBlock = "minecraft:coal_block";
 		int waitSeconds = 25;
@@ -214,18 +216,37 @@ public final class Blacksmith implements ClientModInitializer {
 			return;
 		}
 		String n = name(s).toLowerCase(Locale.ROOT).trim();
-		boolean changed = false;
-		if (n.equals("tongs") && config.plainSig == null) {
-			config.plainId = id(s);
-			config.plainSig = sig(s);
-			changed = true;
-		} else if (n.contains("crucible") && !n.startsWith("fill") && config.crucibleSig == null) {
-			config.crucibleId = id(s);
-			config.crucibleSig = sig(s);
-			changed = true;
+		if (n.equals("tongs")) {
+			if (config.plainId == null) {
+				config.plainId = id(s);
+			}
+			learnTongs(s, false);
+		} else if (n.contains("crucible") && !n.startsWith("fill")) {
+			if (config.crucibleId == null) {
+				config.crucibleId = id(s);
+			}
+			learnTongs(s, true);
 		}
-		if (changed) {
-			dbg("learned tongs: plain " + config.plainSig + ", crucible " + config.crucibleSig);
+	}
+
+	/** Remembers this look as crucible tongs or as normal tongs (from where they were found, so it's certain). */
+	static void learnTongs(ItemStack s, boolean crucible) {
+		if (!tongsLike(s) || isFillSlot(s)) {
+			return;
+		}
+		if (config.plainSigs == null) {
+			config.plainSigs = new ArrayList<>();
+		}
+		if (config.crucibleSigs == null) {
+			config.crucibleSigs = new ArrayList<>();
+		}
+		String sg = sig(s);
+		List<String> mine = crucible ? config.crucibleSigs : config.plainSigs;
+		List<String> other = crucible ? config.plainSigs : config.crucibleSigs;
+		if (!mine.contains(sg)) {
+			mine.add(sg);
+			dbg("learned what " + (crucible ? "crucible" : "normal") + " tongs look like: " + name(s) + " = " + sg
+					+ (other.contains(sg) ? " (the same as the other kind! going by name)" : ""));
 			save();
 		}
 	}
@@ -255,11 +276,15 @@ public final class Blacksmith implements ClientModInitializer {
 		if (config.plainId != null && !config.plainId.equals(cid)) {
 			return id(s).equals(cid); // plain and crucible tongs are different items: that decides it
 		}
+		// "Tongs (Cast Iron x1)" can be either kind: go by the looks learned from where each kind came from
 		String sg = sig(s);
-		if (sg.equals(config.plainSig)) {
-			return false;
+		boolean plain = config.plainSigs != null && config.plainSigs.contains(sg);
+		boolean cruc = config.crucibleSigs != null && config.crucibleSigs.contains(sg);
+		if (plain != cruc) {
+			return cruc;
 		}
-		if (sg.equals(config.crucibleSig)) {
+		String extra = (model(s) + " " + s.get(DataComponentTypes.CUSTOM_DATA)).toLowerCase(Locale.ROOT);
+		if (extra.contains("crucible")) {
 			return true;
 		}
 		for (String l : lines(s)) {
@@ -267,7 +292,7 @@ public final class Blacksmith implements ClientModInitializer {
 				return true;
 			}
 		}
-		return id(s).equals(cid);
+		return false; // not seen coming out of a furnace: normal tongs
 	}
 
 	static boolean isTongs(ItemStack s) {
@@ -636,7 +661,7 @@ public final class Blacksmith implements ClientModInitializer {
 			}
 			if (j >= 0 && j != config.oreSlot && !isFillSlot(h.getSlot(j).getStack()) && !out.contains(j)) {
 				ItemStack st = h.getSlot(j).getStack();
-				if (st.isEmpty() || isCrucible(st)) {
+				if (st.isEmpty() || tongsLike(st)) {
 					out.add(j);
 				}
 			}
@@ -649,6 +674,34 @@ public final class Blacksmith implements ClientModInitializer {
 		out.remove((Integer) config.oreSlot);
 		out.remove((Integer) coalSlot(h));
 		return out;
+	}
+
+	/** Tongs in a furnace's crucible slot (under the bars) are always crucible tongs, whatever they look like. */
+	static boolean inFurnaceCrucible(ScreenHandler h, int i) {
+		ItemStack st = h.getSlot(i).getStack();
+		if (!tongsLike(st) || isFillSlot(st) || name(st).trim().equalsIgnoreCase("tongs")) {
+			return false;
+		}
+		if (isCrucible(st)) {
+			return true;
+		}
+		if (isBar(st) || i == config.oreSlot) {
+			return false;
+		}
+		// right below a bar, or a slot that gave filled crucible tongs before
+		int size = h.slots.size() - 36;
+		for (int j = 0; j < size; j++) {
+			if (isBar(h.getSlot(j).getStack())) {
+				int k = j;
+				while (k >= 0 && isBar(h.getSlot(k).getStack())) {
+					k = slotBelow(h, k);
+				}
+				if (k == i) {
+					return true;
+				}
+			}
+		}
+		return config.metalSlots.contains(i);
 	}
 
 	static int fillButton(ScreenHandler h) {
@@ -1247,8 +1300,9 @@ public final class Blacksmith implements ClientModInitializer {
 				if (takeClicks < 9) {
 					for (int i = 0; i < size; i++) {
 						ItemStack st = h.getSlot(i).getStack();
-						if (isCrucible(st) && count(st) > 0 && !refused.contains(i)) {
+						if (inFurnaceCrucible(h, i) && count(st) > 0 && !refused.contains(i)) {
 							dbg("taking " + name(st) + " from slot " + i);
+							learnTongs(st, true);
 							takeClicks++;
 							refused.add(i); // one go per slot per pass
 							if (!config.metalSlots.contains(i)) {
@@ -1586,6 +1640,7 @@ public final class Blacksmith implements ClientModInitializer {
 				boolean got = count(held) > heldCount || !name(held).equals(heldName);
 				dbg("pick up at " + xyz(m.pos()) + ": " + heldName + " -> " + name(held) + (got ? "" : " (nothing)"));
 				if (got) {
+					learnTongs(held, false);
 					m.state = 0;
 					m.metal = null;
 					m.fails = 0;
