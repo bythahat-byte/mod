@@ -1090,63 +1090,6 @@ public final class Blacksmith implements ClientModInitializer {
 		return true;
 	}
 
-	/** Coal held (inventory + cursor) before the last drop (-1 = none waiting to be checked), and drops this visit. */
-	private static int coalBefore = -1, coalTries;
-
-	static int coalHeld(ScreenHandler h) {
-		int size = h.slots.size() - 36;
-		ItemStack cur = h.getCursorStack();
-		int n = isItem(cur, config.fuelItem) ? cur.getCount() : 0;
-		for (int s = size; s < size + 36; s++) {
-			ItemStack st = h.getSlot(s).getStack();
-			n += isItem(st, config.fuelItem) ? st.getCount() : 0;
-		}
-		return n;
-	}
-
-	/**
-	 * Feeds the coal slot. The furnace burns coal straight into its fuel (the slot always looks empty) and only takes
-	 * as much as it has room for, bouncing the rest back. So each drop is judged by how much coal you still hold: when a
-	 * drop takes none, the furnace's fuel is full and it stops.
-	 */
-	private static boolean topUpCoal(MinecraftClient c, ScreenHandler h, int slot) {
-		int size = h.slots.size() - 36;
-		if (slot < 0 || slot >= size) {
-			return false;
-		}
-		ItemStack cur = h.getCursorStack();
-		int held = coalHeld(h);
-		if (coalBefore >= 0) {
-			int took = coalBefore - held;
-			dbg(took > 0 ? "the furnace took " + took + " coal" : "the furnace took no coal: its fuel is full");
-			coalBefore = -1;
-			if (took <= 0) {
-				coalTries = 99; // full: done with coal this visit
-			}
-		}
-		ItemStack in = h.getSlot(slot).getStack();
-		boolean blocked = !in.isEmpty() && !isItem(in, config.fuelItem);
-		if (coalTries >= 8 || blocked) {
-			return !cur.isEmpty() && isItem(cur, config.fuelItem) && stow(c, h, false);
-		}
-		if (cur.isEmpty()) {
-			for (int s = size; s < size + 36; s++) {
-				if (isItem(h.getSlot(s).getStack(), config.fuelItem)) {
-					click(c, h, s, 0, SlotActionType.PICKUP);
-					return true;
-				}
-			}
-			return false;
-		}
-		if (!isItem(cur, config.fuelItem)) {
-			return stow(c, h, false);
-		}
-		coalBefore = held;
-		coalTries++;
-		click(c, h, slot, 0, SlotActionType.PICKUP);
-		return true;
-	}
-
 	/** Tops a furnace slot up from the player part. True if it clicked something. */
 	private static boolean topUp(MinecraftClient c, ScreenHandler h, int slot, String item) {
 		int size = h.slots.size() - 36;
@@ -1159,6 +1102,9 @@ public final class Blacksmith implements ClientModInitializer {
 			if (isItem(cur, item) && (in.isEmpty() || (isItem(in, item) && in.getCount() < in.getMaxCount()))) {
 				click(c, h, slot, 0, SlotActionType.PICKUP);
 				return true;
+			}
+			if (!isItem(cur, item) && (isItem(cur, config.oreItem) || isItem(cur, config.fuelItem))) {
+				return false; // the other top-up's item (coal while doing raw iron): leave it for that one
 			}
 			return stow(c, h, false);
 		}
@@ -1228,8 +1174,6 @@ public final class Blacksmith implements ClientModInitializer {
 					takeClicks = 0;
 					fillClicks = 0;
 					fillPressed = false;
-					coalBefore = -1;
-					coalTries = 0;
 					passes = 0;
 					heldAtOpen = cruciblesHeld(openHandler(c));
 					refused.clear();
@@ -1389,7 +1333,7 @@ public final class Blacksmith implements ClientModInitializer {
 					return;
 				}
 				int coal = coalSlot(h);
-				if (topUpClicks < 20 && (topUp(c, h, config.oreSlot, config.oreItem) || topUpCoal(c, h, coal))) {
+				if (topUpClicks < 20 && (topUp(c, h, config.oreSlot, config.oreItem) || topUp(c, h, coal, config.fuelItem))) {
 					topUpClicks++; // a full furnace refuses more, so don't keep trying forever
 					dbg("top-up click " + topUpClicks + " (raw iron slot " + config.oreSlot + ", coal slot " + coal + " has " + (coal < 0 ? "?" : name(h.getSlot(coal).getStack()) + " x" + h.getSlot(coal).getStack().getCount()) + "), cursor now " + name(h.getCursorStack()) + " x" + h.getCursorStack().getCount());
 					wait = menuWait();
