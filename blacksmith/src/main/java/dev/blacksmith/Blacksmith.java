@@ -95,6 +95,8 @@ public final class Blacksmith implements ClientModInitializer {
 		/** Crucible tongs taken out of this furnace that still have to go back into it. */
 		transient int owed;
 		transient long blockedUntil;
+		/** Got its full stack of raw iron and coal this session (after that it's only refilled once empty). */
+		transient boolean stocked;
 
 		BlockPos pos() {
 			return new BlockPos(x, y, z);
@@ -1122,17 +1124,6 @@ public final class Blacksmith implements ClientModInitializer {
 			start(Task.SERVICE, "Furnace round (" + (round.size() + 1) + " left)");
 			return;
 		}
-		// 6. nothing to do yet: keep furnaces topped up while waiting
-		if (f != null && !haveFilled) {
-			if (needCraft(inv)) {
-				return;
-			}
-			curFurnace = f;
-			dbgPlan("furnace at " + f.pos().toShortString() + " (top up while waiting)");
-			wantMetal = empty != null;
-			start(Task.SERVICE, "Topping up a crucible furnace");
-			return;
-		}
 		status = haveFilled ? "Waiting for molds to cool" : "Waiting for the furnaces";
 		dbgPlan(status.toLowerCase(Locale.ROOT) + (empty == null ? " (no empty molds)" : "") + (f == null ? " (no furnace ready)" : ""));
 		release(c);
@@ -1260,9 +1251,12 @@ public final class Blacksmith implements ClientModInitializer {
 			}
 			return stow(c, h, false);
 		}
-		if (!in.isEmpty() && (!isItem(in, item) || in.getCount() >= config.topUpBelow)) {
+		// a full stack on the first visit, then only once the slot is completely empty (then back to a full stack)
+		boolean begin = in.isEmpty() || (curFurnace != null && !curFurnace.stocked);
+		if (!in.isEmpty() && !isItem(in, item) || in.getCount() >= in.getMaxCount() || !begin && !filling.contains(slot)) {
 			return false;
 		}
+		filling.add(slot);
 		for (int s = size; s < size + 36; s++) {
 			if (isItem(h.getSlot(s).getStack(), item)) {
 				click(c, h, s, 0, SlotActionType.PICKUP);
@@ -1271,6 +1265,9 @@ public final class Blacksmith implements ClientModInitializer {
 		}
 		return false;
 	}
+
+	/** Furnace slots being filled up to a full stack this visit. */
+	private static final java.util.Set<Integer> filling = new java.util.HashSet<>();
 
 	private static void tickService(MinecraftClient c) {
 		Furnace f = curFurnace;
@@ -1326,6 +1323,7 @@ public final class Blacksmith implements ClientModInitializer {
 					takeClicks = 0;
 					fillClicks = 0;
 					fillPressed = false;
+					filling.clear();
 					passes = 0;
 					heldAtOpen = cruciblesHeld(openHandler(c));
 					refused.clear();
@@ -1507,6 +1505,7 @@ public final class Blacksmith implements ClientModInitializer {
 	}
 
 	private static void finishVisit(MinecraftClient c, Furnace f, ScreenHandler h) {
+		f.stocked = true;
 		int heldNow = cruciblesHeld(h);
 		f.owed = Math.max(0, f.owed + heldNow - heldAtOpen);
 		if (f.owed > 0 && heldNow == heldAtOpen && fillClicks == 0) {
@@ -1921,6 +1920,9 @@ public final class Blacksmith implements ClientModInitializer {
 		}
 		collecting = false;
 		round.clear();
+		for (Furnace f : config.furnaces) {
+			f.stocked = false;
+		}
 		if (config.furnaces.size() < 2) {
 			say("Only " + config.furnaces.size() + " furnace is set. Look at one and /smith furnaces scan to add the whole row.", Formatting.YELLOW);
 		}
