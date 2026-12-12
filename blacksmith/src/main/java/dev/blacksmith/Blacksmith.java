@@ -74,10 +74,14 @@ public final class Blacksmith implements ClientModInitializer {
 		/** An entity (the plugin's mold model) rather than a block. */
 		boolean entity;
 		String type;
-		transient int state; // 0 = empty / unknown, 1 = filled
-		transient long filledAt;
-		transient String metal;
+		/** 0 = empty, 1 = filled, 2 = skipped (unreachable / no mold there) until filledAt. Saved, so it survives restarts. */
+		int state;
+		long filledAt;
+		/** "cast iron" or "steel" (slag sets into cast iron), or null when not known. */
+		String metal;
 		transient int fails;
+		/** Tongs already tried on a mold of unknown metal ("cast iron", "steel", "empty"). */
+		transient java.util.Set<String> tried = new java.util.HashSet<>();
 
 		Vec3d pos() {
 			return new Vec3d(x, y, z);
@@ -874,6 +878,9 @@ public final class Blacksmith implements ClientModInitializer {
 		double bd = 1e18;
 		Vec3d me = c.player.getEyePos();
 		for (Mold m : config.molds) {
+			if (m.state == 2 && now() >= m.filledAt) {
+				m.state = 0;
+			}
 			if (m.state == 0) {
 				double d = m.pos().squaredDistanceTo(me);
 				if (d < bd) {
@@ -901,6 +908,18 @@ public final class Blacksmith implements ClientModInitializer {
 			}
 		}
 		return best;
+	}
+
+	/** Picking up every filled mold in one round (starts once no mold is empty). */
+	private static boolean collecting;
+
+	static boolean anyFull() {
+		for (Mold m : config.molds) {
+			if (m.state == 1) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	static Furnace nextReadyFurnace(MinecraftClient c) {
@@ -932,16 +951,40 @@ public final class Blacksmith implements ClientModInitializer {
 			start(Task.DEPOSIT, "Putting full tongs in the chest");
 			return;
 		}
-		// 2. pour filled crucible tongs
 		boolean haveFilled = findInv(inv, Blacksmith::isFilledCrucible) >= 0;
 		Mold empty = nextEmptyMold(c);
+		// 2. every mold is filled: go round and pick them all up in one go (fewer trips than one at a time)
+		if (empty == null && !collecting && anyFull()) {
+			collecting = true;
+			dbg("all molds are filled: picking them all up");
+		}
+		if (collecting) {
+			Mold cool = nextCoolMold(c, null);
+			if (cool != null) {
+				curMold = cool;
+				dbgPlan("pick up " + (cool.metal == null ? "metal (not sure which)" : cool.metal) + " at " + xyz(cool.pos()));
+				start(Task.COLLECT, "Picking up cast metal");
+				return;
+			}
+			if (anyFull()) {
+				status = "Waiting for molds to cool";
+				dbgPlan("waiting for molds to cool before picking them up");
+				release(c);
+				wait = 10;
+				return;
+			}
+			collecting = false;
+			dbg("all molds picked up");
+			empty = nextEmptyMold(c);
+		}
+		// 3. pour filled crucible tongs into empty molds
 		if (haveFilled && empty != null) {
 			curMold = empty;
 			dbgPlan("pour into the mold at " + xyz(empty.pos()));
 			start(Task.POUR, "Pouring into a mold");
 			return;
 		}
-		// 3. put empty crucible tongs back into the furnace they came from
+		// 4. put empty crucible tongs back into the furnace they came from
 		Furnace back = haveFilled ? null : owedFurnace(c, inv);
 		if (back != null) {
 			curFurnace = back;
@@ -950,7 +993,7 @@ public final class Blacksmith implements ClientModInitializer {
 			start(Task.SERVICE, "Putting crucible tongs back");
 			return;
 		}
-		// 4. get metal from a ready furnace while there are empty molds
+		// 5. get metal from a ready furnace while there are empty molds
 		Furnace f = nextReadyFurnace(c);
 		if (!haveFilled && empty != null && f != null) {
 			if (needCraft(inv)) {
@@ -962,15 +1005,7 @@ public final class Blacksmith implements ClientModInitializer {
 			start(Task.SERVICE, "Getting metal from a crucible furnace");
 			return;
 		}
-		// 4. pick cast metal up with tongs
-		Mold cool = nextCoolMold(c, null);
-		if (cool != null) {
-			curMold = cool;
-			dbgPlan("pick up " + (cool.metal == null ? "metal" : cool.metal) + " at " + xyz(cool.pos()));
-			start(Task.COLLECT, "Picking up cast metal");
-			return;
-		}
-		// 5. nothing to do yet: keep furnaces topped up while waiting
+		// 6. nothing to do yet: keep furnaces topped up while waiting
 		if (f != null && !haveFilled) {
 			if (needCraft(inv)) {
 				return;
@@ -1430,8 +1465,9 @@ public final class Blacksmith implements ClientModInitializer {
 				Vec3d aim = moldAim(c, m);
 				if (!walkTo(c, aim, config.reach)) {
 					if (timer > 400) {
-						m.state = 1;
-						m.filledAt = 0;
+						dbg("couldn't reach the mold at " + xyz(m.pos()) + ", skipping it for 5 minutes");
+						m.state = 2;
+						m.filledAt = now() + 300000;
 						done(5);
 					}
 					return;
@@ -1449,7 +1485,7 @@ public final class Blacksmith implements ClientModInitializer {
 				String metal = metal(held);
 				if (!useMold(c, m)) {
 					dbg("no mold at " + xyz(m.pos()) + ", skipping it");
-					m.state = 1; // the mold isn't there: skip it
+					m.state = 2; // the mold isn't there: skip it
 					m.filledAt = now() + 600000;
 					done(5);
 					return;
@@ -1464,9 +1500,12 @@ public final class Blacksmith implements ClientModInitializer {
 				dbg(poured ? "poured: " + heldName + " -> " + name(held) : "the mold didn't take any (" + heldName + "): it's already full");
 				m.state = 1;
 				m.filledAt = poured ? now() : now() - config.coolSeconds * 1000L; // didn't take any: it was already full
+				m.fails = 0;
+				m.tried.clear();
 				if (!poured) {
-					m.metal = null;
+					m.metal = null; // full of something poured before: find out what when picking it up
 				}
+				save();
 				done(human(2, 5));
 			}
 		}
@@ -1479,15 +1518,36 @@ public final class Blacksmith implements ClientModInitializer {
 			case 0 -> {
 				closeScreen(c);
 				final String metal = m.metal;
-				int i = metal == null ? -1 : findInv(inv, s -> isTongs(s) && metal.equals(moldMetal(metal(s))) && count(s) < config.target);
-				if (i < 0) {
-					i = findInv(inv, s -> isTongs(s) && count(s) == 0);
+				if (m.tried == null) {
+					m.tried = new java.util.HashSet<>();
 				}
-				if (i < 0 && metal == null) {
-					i = findInv(inv, s -> isTongs(s) && count(s) < config.target);
+				int i = -1;
+				if (metal != null) {
+					// known metal: tongs already holding that metal, else empty tongs
+					i = findInv(inv, s -> isTongs(s) && count(s) > 0 && metal.equals(moldMetal(metal(s))) && count(s) < config.target);
+					if (i < 0) {
+						i = findInv(inv, s -> isTongs(s) && count(s) == 0);
+					}
+				} else {
+					// not sure what's in it: empty tongs take anything, else try each metal's tongs once
+					if (!m.tried.contains("empty")) {
+						i = findInv(inv, s -> isTongs(s) && count(s) == 0);
+					}
+					if (i < 0) {
+						i = findInv(inv, s -> isTongs(s) && count(s) > 0 && count(s) < config.target && !m.tried.contains(moldMetal(metal(s))));
+					}
+					if (i < 0 && !m.tried.isEmpty() && (m.tried.contains("empty") || m.tried.size() >= 2)) {
+						dbg("nothing to pick up at " + xyz(m.pos()) + " with any tongs: it's empty");
+						m.state = 0;
+						m.tried.clear();
+						save();
+						done(2);
+						return;
+					}
 				}
 				if (i < 0) {
 					if (config.chest != null) {
+						dbg("no tongs for " + (metal == null ? "the metal" : metal) + " at " + xyz(m.pos()) + ": getting empty ones from the chest");
 						start(Task.DEPOSIT, "Getting empty tongs from the chest");
 						return;
 					}
@@ -1523,17 +1583,30 @@ public final class Blacksmith implements ClientModInitializer {
 			}
 			case 2 -> {
 				ItemStack held = inv.getStack(heldSlot);
-				dbg("pick up at " + xyz(m.pos()) + ": " + heldName + " -> " + name(held));
-				if (count(held) > heldCount || !name(held).equals(heldName)) {
+				boolean got = count(held) > heldCount || !name(held).equals(heldName);
+				dbg("pick up at " + xyz(m.pos()) + ": " + heldName + " -> " + name(held) + (got ? "" : " (nothing)"));
+				if (got) {
 					m.state = 0;
 					m.metal = null;
 					m.fails = 0;
-				} else if (++m.fails >= 4) {
-					m.state = 0; // nothing to pick up: treat it as empty
+					m.tried.clear();
+				} else if (heldCount == 0) {
+					dbg("empty tongs got nothing at " + xyz(m.pos()) + ": it's empty");
+					m.state = 0; // empty tongs pick up any metal, so there's nothing there
+					m.metal = null;
+					m.tried.clear();
+				} else if (m.metal == null) {
+					m.tried.add(heldCount == 0 ? "empty" : moldMetal(metal(held))); // next time try other tongs
+					m.filledAt = Math.min(m.filledAt, now() - config.coolSeconds * 1000L);
+				} else if (++m.fails >= 2) {
+					dbg("the right tongs got nothing twice at " + xyz(m.pos()) + ": not sure what's in it now");
+					m.metal = null; // maybe it's the other metal: find out with other tongs
 					m.fails = 0;
+					m.tried.add(heldCount == 0 ? "empty" : moldMetal(metal(held)));
 				} else {
-					m.filledAt = now() - config.coolSeconds * 1000L + 4000; // still hot? try again in 4 s
+					m.filledAt = now() - config.coolSeconds * 1000L + 3000; // still hot? try again in 3 s
 				}
+				save();
 				done(human(2, 5));
 			}
 		}
@@ -1727,10 +1800,23 @@ public final class Blacksmith implements ClientModInitializer {
 			f.readyAt = 0;
 			f.fails = 0;
 		}
+		collecting = false;
 		for (Mold m : config.molds) {
-			m.state = 0;
 			m.fails = 0;
-			m.metal = null;
+			if (m.tried == null) {
+				m.tried = new java.util.HashSet<>();
+			}
+			m.tried.clear();
+			if (m.state == 2) {
+				m.state = 0;
+			}
+		}
+		int full = 0;
+		for (Mold m : config.molds) {
+			full += m.state == 1 ? 1 : 0;
+		}
+		if (full > 0) {
+			say(full + " molds are remembered as filled (/smith molds reset if they're empty now).", Formatting.GRAY);
 		}
 		src.sendFeedback(Text.literal("Blacksmith bot started. /smith stop (or the toggle key) to stop.").formatted(Formatting.GREEN));
 		return 1;
@@ -1909,7 +1995,17 @@ public final class Blacksmith implements ClientModInitializer {
 							+ Registries.BLOCK.getId(c.world.getBlockState(ref).getBlock()) + ")").formatted(Formatting.GREEN));
 					return 1;
 				})))
-				.then(literal("molds").then(literal("scan").executes(ctx -> {
+				.then(literal("molds").then(literal("reset").executes(ctx -> {
+					for (Mold m : config.molds) {
+						m.state = 0;
+						m.metal = null;
+						m.fails = 0;
+					}
+					collecting = false;
+					save();
+					ctx.getSource().sendFeedback(Text.literal("All " + config.molds.size() + " molds marked empty.").formatted(Formatting.YELLOW));
+					return 1;
+				})).then(literal("scan").executes(ctx -> {
 					// every entity (or block) of the same kind as the one you're looking at, at the same height, within 24 blocks
 					MinecraftClient c = MinecraftClient.getInstance();
 					if (!(c.crosshairTarget instanceof EntityHitResult eh)) {
