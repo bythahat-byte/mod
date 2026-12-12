@@ -344,6 +344,7 @@ public final class Blacksmith implements ClientModInitializer {
 
 	/** Called by the mixin for every inventory click. */
 	public static void onClickSlot(int syncId, int slot, int button, SlotActionType type) {
+		SmithTable.onClickSlot(syncId, slot, button, type);
 		if (!learning || botClicking) {
 			return;
 		}
@@ -1957,6 +1958,7 @@ public final class Blacksmith implements ClientModInitializer {
 		configFile = FabricLoader.getInstance().getConfigDir().resolve("blacksmith.json");
 		load();
 		Anvil.init();
+		SmithTable.init();
 		KeyBinding.Category cat = KeyBinding.Category.create(Identifier.of("blacksmith", "main"));
 		toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding("key.blacksmith.toggle", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_UNKNOWN, cat));
 

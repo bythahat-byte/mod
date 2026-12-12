@@ -46,6 +46,21 @@ then `/smith start` (or bind the toggle key in Controls). It:
 Settings: `/smith delay <ticks>` (time between clicks in the furnace menu, default 20 = 1 second; raise it if the server drops clicks), `/smith wait <seconds>` (furnace time, default 25), `/smith cool <seconds>` (mold cooling before
 pickup, default 8), `/smith target <n>` (full tongs, default 64). `/smith debug` turns on grey chat lines for every decision (what it's going to do next and why), what's in each furnace when it opens, each click it makes there, and each pour and pickup. Config: `config/blacksmith.json`.
 
+## Smithing table (/smithtable)
+
+The smithing table menu: items go in the grid on the left, what you can make shows up on the parchment on the
+right, and you click the one you want. Every recipe is different, so it learns from you:
+
+1. `/smithtable learn`, right-click the smithing table, make one item by hand (put the items in the slots, click
+   the result on the right, take it out if it doesn't go to your inventory by itself), then `/smithtable learn stop`.
+   It lists the clicks it learned.
+2. Stand next to the table and `/smithtable start` (or `/smithtable start <count>`). It repeats the same clicks:
+   items are found in your inventory by what they are, and the result on the right is found by its name.
+   It stops when you run out of an item, or after `<count>`.
+
+Settings: `/smithtable delay <ticks>` (time between clicks, default 20 = 1 second), `/smithtable debug`,
+`/smithtable status` (shows the learned clicks).
+
 ## Anvil (forging armor plates)
 
 Forges the hot metal in your tongs into items at the anvil:
