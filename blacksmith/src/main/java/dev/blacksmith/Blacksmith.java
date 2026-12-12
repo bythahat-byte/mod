@@ -963,6 +963,27 @@ public final class Blacksmith implements ClientModInitializer {
 		return best;
 	}
 
+	/** Furnaces still to visit in the current round (all ready furnaces, one after another along the row). */
+	private static final List<Furnace> round = new ArrayList<>();
+
+	/** Metal held in filled crucible tongs (each unit fills one mold). */
+	static int filledUnits(PlayerInventory inv) {
+		int n = 0;
+		for (int i = 0; i < 36; i++) {
+			ItemStack st = inv.getStack(i);
+			n += isFilledCrucible(st) ? count(st) : 0;
+		}
+		return n;
+	}
+
+	static int emptyMolds() {
+		int n = 0;
+		for (Mold m : config.molds) {
+			n += m.state == 0 ? 1 : 0;
+		}
+		return n;
+	}
+
 	/** Picking up every filled mold in one round (starts once no mold is empty). */
 	private static boolean collecting;
 
@@ -1030,7 +1051,26 @@ public final class Blacksmith implements ClientModInitializer {
 			dbg("all molds picked up");
 			empty = nextEmptyMold(c);
 		}
-		// 3. pour filled crucible tongs into empty molds
+		// 3. a furnace round in progress: go on to the next furnace in the row before pouring
+		if (!round.isEmpty()) {
+			int units = filledUnits(inv), molds = emptyMolds();
+			if (units >= molds) {
+				dbg("enough metal for all " + molds + " empty molds (" + units + "): ending the furnace round");
+				round.clear();
+			} else {
+				Furnace nf = round.remove(0);
+				if (needCraft(inv)) {
+					round.add(0, nf);
+					return;
+				}
+				curFurnace = nf;
+				wantMetal = true;
+				dbgPlan("furnace round: " + nf.pos().toShortString() + " (" + round.size() + " more after this)");
+				start(Task.SERVICE, "Furnace round (" + (round.size() + 1) + " left)");
+				return;
+			}
+		}
+		// 4. pour filled crucible tongs into empty molds
 		if (haveFilled && empty != null) {
 			curMold = empty;
 			dbgPlan("pour into the mold at " + xyz(empty.pos()));
@@ -1052,10 +1092,34 @@ public final class Blacksmith implements ClientModInitializer {
 			if (needCraft(inv)) {
 				return;
 			}
-			curFurnace = f;
-			dbgPlan("furnace at " + f.pos().toShortString() + " (empty molds waiting)");
+			// visit every ready furnace one after another along the row, nearest first
+			round.clear();
+			List<Furnace> left = new ArrayList<>();
+			for (Furnace o : config.furnaces) {
+				if (now() >= o.readyAt) {
+					left.add(o);
+				}
+			}
+			Vec3d at = c.player.getEyePos();
+			while (!left.isEmpty()) {
+				Furnace best = null;
+				double bd = 1e18;
+				for (Furnace o : left) {
+					double d = Vec3d.ofCenter(o.pos()).squaredDistanceTo(at);
+					if (d < bd) {
+						bd = d;
+						best = o;
+					}
+				}
+				left.remove(best);
+				round.add(best);
+				at = Vec3d.ofCenter(best.pos());
+			}
+			Furnace first = round.remove(0);
+			curFurnace = first;
+			dbgPlan("furnace round of " + (round.size() + 1) + " (of " + config.furnaces.size() + " furnaces), starting at " + first.pos().toShortString());
 			wantMetal = true;
-			start(Task.SERVICE, "Getting metal from a crucible furnace");
+			start(Task.SERVICE, "Furnace round (" + (round.size() + 1) + " left)");
 			return;
 		}
 		// 6. nothing to do yet: keep furnaces topped up while waiting
@@ -1856,6 +1920,10 @@ public final class Blacksmith implements ClientModInitializer {
 			f.fails = 0;
 		}
 		collecting = false;
+		round.clear();
+		if (config.furnaces.size() < 2) {
+			say("Only " + config.furnaces.size() + " furnace is set. Look at one and /smith furnaces scan to add the whole row.", Formatting.YELLOW);
+		}
 		for (Mold m : config.molds) {
 			m.fails = 0;
 			if (m.tried == null) {

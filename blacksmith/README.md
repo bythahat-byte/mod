@@ -22,6 +22,9 @@ Stand in the room with raw iron (or raw iron blocks), coal (or coal blocks), cru
 then `/smith start` (or bind the toggle key in Controls). It:
 
 - crafts raw iron blocks / coal blocks into items when you run low,
+- visits every ready furnace in a row along the wall (a furnace round), until it has enough metal for all the
+  empty molds, then pours it all, then takes the empty crucible tongs back down the row. Add the whole row with
+  `/smith furnaces scan` while looking at one furnace,
 - at each furnace, in this order:
   1. takes out any crucible tongs that have filled up ("Tongs (Steel x3)" etc.), so no metal goes to waste,
   2. puts empty "Tongs (Crucible)" into the free dark slots under the three bars,
