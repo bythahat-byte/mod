@@ -108,9 +108,12 @@ public final class Anvil {
 	static final java.util.Map<Integer, Vec3d> hitIds = new java.util.HashMap<>();
 	static int pendingId = -1;
 
-	/** After a hit, the next click has to be somewhere else: no clicking twice without turning to a new spot. */
+	/** The spot just hit stays off limits until the bullseye there has gone; after that a new one there can be hit. */
+	static Vec3d blockedSpot;
+	static int goneTicks;
+
 	static boolean wasHit(Seen s) {
-		return lastHitAt != null && s.pos().distanceTo(lastHitAt) < 0.2;
+		return blockedSpot != null && s.pos().distanceTo(blockedSpot) < 0.2;
 	}
 	static int lastHitTick = -1000;
 	static Vec3d pendingAim;
@@ -491,6 +494,7 @@ public final class Anvil {
 	/** The bullseye to hit now, or null. */
 	static Seen bullseye(MinecraftClient c) {
 		Seen best = null;
+		boolean thereStill = false;
 		for (Seen s : candidates(c, 8)) {
 			if (config.bullseye != null) {
 				// exact match; a bullseye learned before models were noted matches any model of that item
@@ -504,10 +508,18 @@ public final class Anvil {
 				}
 			}
 			if (wasHit(s)) {
+				thereStill = true;
 				continue; // already hit this one: each bullseye gets one click
 			}
 			if (best == null || s.tick() > best.tick()) {
 				best = s;
+			}
+		}
+		if (blockedSpot != null) {
+			if (thereStill) {
+				goneTicks = 0;
+			} else if (++goneTicks >= 3) {
+				blockedSpot = null; // that bullseye is gone
 			}
 		}
 		return best;
@@ -918,6 +930,7 @@ public final class Anvil {
 					pendingAim = null;
 					lastHitAt = null;
 					hitIds.clear();
+					blockedSpot = null;
 					go(St.GAME);
 				}
 			}
@@ -1046,6 +1059,8 @@ public final class Anvil {
 				lookAt(p, pendingAim);
 				KeyBinding.onKeyPressed(InputUtil.fromTranslationKey(c.options.attackKey.getBoundKeyTranslationKey()));
 				hits++;
+				blockedSpot = pendingAim;
+				goneTicks = 0;
 				if (pendingId >= 0) {
 					hitIds.put(pendingId, pendingAim);
 				}
