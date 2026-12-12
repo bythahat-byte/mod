@@ -28,8 +28,9 @@ then `/smith start` (or bind the toggle key in Controls). It:
 - at each furnace, in this order:
   1. takes out any crucible tongs that have filled up ("Tongs (Steel x3)" etc.), so no metal goes to waste,
   2. puts empty "Tongs (Crucible)" into the free dark slots under the three bars,
-  3. raw iron and coal (coal goes in the slot right below the raw iron): a full stack of each on the first
-     visit, then nothing until a slot is completely empty, then a full stack again (no constant topping up),
+  3. raw iron and coal (coal goes in the slot right below the raw iron): a full stack of each in every furnace at
+     the start, then none at all until every furnace has used its stack up (no raw iron or coal left and too
+     little metal in the bars), then a full stack in each again,
   4. clicks "Fill Crucible Tongs" (the X box at the bottom right), takes out any that filled straight away,
      then closes it and comes back after the furnace time,
 - pours the filled crucible tongs into empty ingot casts one by one (3 per pair), remembering which metal went

@@ -95,8 +95,10 @@ public final class Blacksmith implements ClientModInitializer {
 		/** Crucible tongs taken out of this furnace that still have to go back into it. */
 		transient int owed;
 		transient long blockedUntil;
-		/** Got its full stack of raw iron and coal this session (after that it's only refilled once empty). */
-		transient boolean stocked;
+		/** Gets a full stack of raw iron and coal on its next visit (at the start, and once every furnace has run out). */
+		transient boolean needsStock;
+		/** Seen with no raw iron or no coal left and too little metal in the bars to fill a crucible. */
+		transient boolean out;
 
 		BlockPos pos() {
 			return new BlockPos(x, y, z);
@@ -1252,8 +1254,8 @@ public final class Blacksmith implements ClientModInitializer {
 			}
 			return stow(c, h, false);
 		}
-		// a full stack on the first visit, then only once the slot is completely empty (then back to a full stack)
-		boolean begin = in.isEmpty() || (curFurnace != null && !curFurnace.stocked);
+		// a full stack in every furnace, then none until all of them have used theirs up (then a full stack in each again)
+		boolean begin = curFurnace != null && curFurnace.needsStock;
 		if (!in.isEmpty() && !isItem(in, item) || in.getCount() >= in.getMaxCount() || !begin && !filling.contains(slot)) {
 			return false;
 		}
@@ -1506,7 +1508,28 @@ public final class Blacksmith implements ClientModInitializer {
 	}
 
 	private static void finishVisit(MinecraftClient c, Furnace f, ScreenHandler h) {
-		f.stocked = true;
+		if (f.needsStock) {
+			f.needsStock = false;
+			dbg("stocked the furnace at " + f.pos().toShortString());
+		}
+		ItemStack ore = config.oreSlot >= 0 && config.oreSlot < h.slots.size() - 36 ? h.getSlot(config.oreSlot).getStack() : ItemStack.EMPTY;
+		int cs = coalSlot(h);
+		ItemStack coal = cs >= 0 && cs < h.slots.size() - 36 ? h.getSlot(cs).getStack() : ItemStack.EMPTY;
+		double bars = fullestBar(h);
+		f.out = (ore.isEmpty() || coal.isEmpty()) && bars < 1;
+		int outs = 0;
+		for (Furnace o : config.furnaces) {
+			outs += o.out ? 1 : 0;
+		}
+		dbg("furnace " + f.pos().toShortString() + ": raw iron " + ore.getCount() + ", coal " + coal.getCount() + ", fullest bar " + bars
+				+ (f.out ? " - used up" : "") + " (" + outs + " of " + config.furnaces.size() + " used up)");
+		if (outs >= config.furnaces.size()) {
+			say("Every furnace has used up its raw iron and coal: restocking them all.", Formatting.YELLOW);
+			for (Furnace o : config.furnaces) {
+				o.out = false;
+				o.needsStock = true;
+			}
+		}
 		int heldNow = cruciblesHeld(h);
 		f.owed = Math.max(0, f.owed + heldNow - heldAtOpen);
 		if (f.owed > 0 && heldNow == heldAtOpen && fillClicks == 0) {
@@ -1922,7 +1945,8 @@ public final class Blacksmith implements ClientModInitializer {
 		collecting = false;
 		round.clear();
 		for (Furnace f : config.furnaces) {
-			f.stocked = false;
+			f.needsStock = true;
+			f.out = false;
 		}
 		if (config.furnaces.size() < 2) {
 			say("Only " + config.furnaces.size() + " furnace is set. Look at one and /smith furnaces scan to add the whole row.", Formatting.YELLOW);
