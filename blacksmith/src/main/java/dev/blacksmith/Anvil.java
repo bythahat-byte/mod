@@ -108,9 +108,9 @@ public final class Anvil {
 	static final java.util.Map<Integer, Vec3d> hitIds = new java.util.HashMap<>();
 	static int pendingId = -1;
 
-	/** The original rule: skip only the bullseye just hit, for a moment, so it can disappear. */
+	/** After a hit, the next click has to be somewhere else: no clicking twice without turning to a new spot. */
 	static boolean wasHit(Seen s) {
-		return lastHitAt != null && tick - lastHitTick < 14 && s.pos().distanceTo(lastHitAt) < 0.2;
+		return lastHitAt != null && s.pos().distanceTo(lastHitAt) < 0.2;
 	}
 	static int lastHitTick = -1000;
 	static Vec3d pendingAim;
