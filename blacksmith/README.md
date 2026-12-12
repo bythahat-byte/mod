@@ -21,17 +21,17 @@ Stand in the room with raw iron (or raw iron blocks), coal (or coal blocks), cru
 then `/smith start` (or bind the toggle key in Controls). It:
 
 - crafts raw iron blocks / coal blocks into items when you run low,
-- opens each furnace first and, if one of the metal bars on the right is over 3 (hover shows e.g. "Steel: 27.00"),
-  takes the metal out with crucible tongs before adding raw iron, so none goes to waste,
-- tops every furnace up with raw iron and coal,
-- takes filled crucible tongs from a ready furnace and pours into empty molds one by one (3 per pair),
-  then moves on to the next furnace,
+- at each furnace, in this order:
+  1. takes out any crucible tongs that have filled up ("Tongs (Steel x3)" etc.), so no metal goes to waste,
+  2. puts an empty "Tongs (Crucible)" into every free crucible slot ("Fill Crucible Tongs") so it fills up,
+  3. tops up raw iron and coal, then closes it and comes back after the furnace time,
+- pours the filled crucible tongs into empty ingot casts one by one (3 per pair),
 - once no molds are empty, picks the cast metal up with tongs (one metal per pair: cast iron and slag share,
   steel needs its own),
 - puts tongs that reach x64 in the chest and takes out an empty pair.
 
 Settings: `/smith wait <seconds>` (furnace time, default 25), `/smith cool <seconds>` (mold cooling before
-pickup, default 8), `/smith target <n>` (full tongs, default 64), `/smith metalfirst <n>` (take the metal out first when a bar is over this, default 3). Config: `config/blacksmith.json`.
+pickup, default 8), `/smith target <n>` (full tongs, default 64). `/smith debug` shows each furnace click in chat. Config: `config/blacksmith.json`.
 
 ## Anvil (forging armor plates)
 

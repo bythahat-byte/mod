@@ -712,7 +712,7 @@ public final class Anvil {
 
 	/** Plain tongs (not crucible tongs), going by the name only. */
 	static boolean plainTongs(ItemStack s) {
-		return Blacksmith.tongsLike(s) && !lower(s).contains("crucible");
+		return Blacksmith.tongsLike(s) && !Blacksmith.isCrucible(s);
 	}
 
 	/** How much metal the tongs hold: "(Cast Iron x64)" in the name, or "x64" anywhere in the name or lore. */
