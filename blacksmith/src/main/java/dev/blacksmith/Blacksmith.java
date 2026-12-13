@@ -528,6 +528,30 @@ public final class Blacksmith implements ClientModInitializer {
 	private static final Pattern BAR = Pattern.compile("^\\s*([A-Za-z][A-Za-z ]*?)\\s*:\\s*(\\d+(?:\\.\\d+)?)\\s*$");
 
 	/** The fullest metal bar in an open furnace ("Steel: 27.00"), from the item names or lore in its slots. */
+	/**
+	 * The number on the bottom slot of each metal bar ("Slag: 0.42"), i.e. what you see hovering over the bottom of
+	 * the bar. There's always a little residue, so a furnace counts as used up when these are all under 1.
+	 */
+	static List<Double> bottomBars(ScreenHandler h) {
+		List<Double> out = new ArrayList<>();
+		int size = h.slots.size() - 36;
+		for (int i = 0; i < size; i++) {
+			ItemStack st = h.getSlot(i).getStack();
+			if (!isBar(st)) {
+				continue;
+			}
+			int below = slotBelow(h, i);
+			if (below >= 0 && isBar(h.getSlot(below).getStack())) {
+				continue; // not the bottom of its bar
+			}
+			Matcher m = BAR.matcher(name(st));
+			if (m.find()) {
+				out.add(Double.parseDouble(m.group(2)));
+			}
+		}
+		return out;
+	}
+
 	static double fullestBar(ScreenHandler h) {
 		double best = 0;
 		int size = h.slots.size() - 36;
@@ -1515,13 +1539,17 @@ public final class Blacksmith implements ClientModInitializer {
 		ItemStack ore = config.oreSlot >= 0 && config.oreSlot < h.slots.size() - 36 ? h.getSlot(config.oreSlot).getStack() : ItemStack.EMPTY;
 		int cs = coalSlot(h);
 		ItemStack coal = cs >= 0 && cs < h.slots.size() - 36 ? h.getSlot(cs).getStack() : ItemStack.EMPTY;
-		double bars = fullestBar(h);
+		List<Double> bottoms = bottomBars(h);
+		double bars = 0;
+		for (double v : bottoms) {
+			bars = Math.max(bars, v);
+		}
 		f.out = (ore.isEmpty() || coal.isEmpty()) && bars < 1;
 		int outs = 0;
 		for (Furnace o : config.furnaces) {
 			outs += o.out ? 1 : 0;
 		}
-		dbg("furnace " + f.pos().toShortString() + ": raw iron " + ore.getCount() + ", coal " + coal.getCount() + ", fullest bar " + bars
+		dbg("furnace " + f.pos().toShortString() + ": raw iron " + ore.getCount() + ", coal " + coal.getCount() + ", bottom of the bars " + bottoms
 				+ (f.out ? " - used up" : "") + " (" + outs + " of " + config.furnaces.size() + " used up)");
 		if (outs >= config.furnaces.size()) {
 			say("Every furnace has used up its raw iron and coal: restocking them all.", Formatting.YELLOW);
