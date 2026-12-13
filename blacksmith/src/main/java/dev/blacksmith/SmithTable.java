@@ -3,7 +3,10 @@ package dev.blacksmith;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.tree.LiteralCommandNode;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.loader.api.FabricLoader;
@@ -26,50 +29,70 @@ import net.minecraft.util.math.Vec3d;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.argument;
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.literal;
 
 /**
- * The smithing table bot ("/smithtable"). The table is a plugin menu: items go into the grid on the left (the
- * leather), the things you can make show up on the parchment on the right, and you click the one you want.
+ * The crafting bot ("/smithtable", also "/craftbot") for the smithing table, the crafting table, or any other block
+ * with a menu. It learns by watching: "/smithtable learn [name]", right-click the block and make one item by hand,
+ * then "/smithtable learn stop". "/smithtable start [name] [count]" then does the same clicks again and again.
  *
- * Every recipe is different, so it learns by watching: "/smithtable learn", right-click the table and make one by
- * hand (put the items in the slots you want, click the result), then "/smithtable learn stop". "/smithtable start
- * [count]" then does the same clicks again and again. Items are found by what they are, not by where they sat in
- * your inventory, and the result is found by its name on the parchment.
+ * Items are found by what they are, not by where they sat in your inventory, and things you click in a menu (the
+ * result, a choice in a menu that pops up after it) are found by their name. When a click opens another menu (the
+ * "Crafting" menu where you pick which helm to make), the clicks after it wait for that menu to open.
  */
 public final class SmithTable {
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 	private static final Random RNG = new Random();
 
-	/** One click you made in the table menu. */
+	/** One click you made in a menu. */
 	static final class Step {
 		int slot, button;
 		String type;
-		/** Whether the slot is in the table part (else it's your inventory). */
+		/** Whether the slot is in the block's part of the menu (else it's your inventory). */
 		boolean table;
 		/** What was on the cursor and in the slot before the click ("" = nothing). */
 		String cursorKey = "", slotKey = "";
 		String slotName = "";
+		/** Which menu it was in: 0 = the one the block opens, 1 = the next one that popped up, and so on. */
+		int screen;
+		String title = "";
+		/** How many slots the menu had (not counting your inventory). */
+		int size;
+	}
+
+	static final class Recipe {
+		int[] table;
+		List<Step> steps = new ArrayList<>();
 	}
 
 	static final class Config {
-		int[] table;
-		List<Step> steps = new ArrayList<>();
-		int tableSize;
+		Map<String, Recipe> recipes = new LinkedHashMap<>();
+		String last = "default";
 		int clickDelay = 20;
+		// older single-recipe config
+		int[] table;
+		List<Step> steps;
 	}
 
 	private static Config config = new Config();
 	private static Path file;
 	private static boolean learning, debug, clicking;
-	private static final List<Step> recorded = new ArrayList<>();
+	private static String learnName = "default";
+	private static Recipe learnRecipe;
+	private static int learnScreen, learnSyncId = -1;
 
 	private static boolean running;
+	private static Recipe cur;
+	private static String curName;
 	private static int stepIdx, wait, waited, made, batch, openTries;
+	/** The menu (sync id) the previous step clicked in, and which recipe menu that was. */
+	private static int lastSync = -1, lastScreen = -1;
 
 	static void init() {
 		file = FabricLoader.getInstance().getConfigDir().resolve("smithtable.json");
@@ -77,61 +100,85 @@ public final class SmithTable {
 		ClientTickEvents.END_CLIENT_TICK.register(SmithTable::tick);
 		UseBlockCallback.EVENT.register((player, world, hand, hit) -> {
 			if (world.isClient() && learning && hand == Hand.MAIN_HAND) {
-				config.table = new int[] {hit.getBlockPos().getX(), hit.getBlockPos().getY(), hit.getBlockPos().getZ()};
-				recorded.clear();
-				say("Smithing table at " + hit.getBlockPos().toShortString() + ". Now make one item by hand.", Formatting.AQUA);
+				learnRecipe.table = new int[] {hit.getBlockPos().getX(), hit.getBlockPos().getY(), hit.getBlockPos().getZ()};
+				learnRecipe.steps.clear();
+				learnScreen = -1;
+				learnSyncId = -1;
+				say("Block at " + hit.getBlockPos().toShortString() + " for \"" + learnName + "\". Now make one item by hand.", Formatting.AQUA);
 			}
 			return ActionResult.PASS;
 		});
-		ClientCommandRegistrationCallback.EVENT.register((d, access) -> d.register(literal("smithtable")
-				.executes(ctx -> status())
-				.then(literal("status").executes(ctx -> status()))
-				.then(literal("start").executes(ctx -> start(0))
-						.then(argument("count", IntegerArgumentType.integer(1, 10000)).executes(ctx -> start(IntegerArgumentType.getInteger(ctx, "count")))))
-				.then(literal("stop").executes(ctx -> {
-					stop("Stopped.");
-					return 1;
-				}))
-				.then(literal("debug").executes(ctx -> {
-					debug = !debug;
-					say("Debug messages " + (debug ? "on" : "off") + ".", Formatting.YELLOW);
-					return 1;
-				}))
-				.then(literal("delay").then(argument("ticks", IntegerArgumentType.integer(2, 100)).executes(ctx -> {
-					config.clickDelay = IntegerArgumentType.getInteger(ctx, "ticks");
-					save();
-					say("Clicks are now " + config.clickDelay + " ticks apart (20 = 1 second).", Formatting.YELLOW);
-					return 1;
-				})))
-				.then(literal("learn").executes(ctx -> {
-					running = false;
-					learning = true;
-					recorded.clear();
-					say("Learning: right-click the smithing table, put the items in the slots, click the item you want on the right,"
-							+ " and take it out if it doesn't go to your inventory by itself. Then /smithtable learn stop.", Formatting.AQUA);
-					return 1;
-				}).then(literal("stop").executes(ctx -> {
-					learning = false;
-					if (recorded.isEmpty()) {
-						say("Nothing was recorded (no clicks in the table menu). Kept the old recipe.", Formatting.YELLOW);
-						return 0;
-					}
-					config.steps = new ArrayList<>(recorded);
-					save();
-					say("Learned " + config.steps.size() + " clicks:", Formatting.GREEN);
-					for (int i = 0; i < config.steps.size(); i++) {
-						say("  " + (i + 1) + ". " + describe(config.steps.get(i)), Formatting.GRAY);
-					}
-					say("/smithtable start [count] to make more.", Formatting.GREEN);
-					return 1;
-				})))));
+		ClientCommandRegistrationCallback.EVENT.register((d, access) -> {
+			LiteralCommandNode<FabricClientCommandSource> node = d.register(literal("smithtable")
+					.executes(ctx -> status())
+					.then(literal("status").executes(ctx -> status()))
+					.then(literal("list").executes(ctx -> status()))
+					.then(literal("start").executes(ctx -> start(config.last, 0))
+							.then(argument("count", IntegerArgumentType.integer(1, 10000))
+									.executes(ctx -> start(config.last, IntegerArgumentType.getInteger(ctx, "count"))))
+							.then(argument("name", StringArgumentType.word()).executes(ctx -> start(StringArgumentType.getString(ctx, "name"), 0))
+									.then(argument("count", IntegerArgumentType.integer(1, 10000))
+											.executes(ctx -> start(StringArgumentType.getString(ctx, "name"), IntegerArgumentType.getInteger(ctx, "count"))))))
+					.then(literal("stop").executes(ctx -> {
+						stop("Stopped.");
+						return 1;
+					}))
+					.then(literal("forget").then(argument("name", StringArgumentType.word()).executes(ctx -> {
+						String n = StringArgumentType.getString(ctx, "name");
+						say(config.recipes.remove(n) != null ? "Forgot \"" + n + "\"." : "No recipe called \"" + n + "\".", Formatting.YELLOW);
+						save();
+						return 1;
+					})))
+					.then(literal("debug").executes(ctx -> {
+						debug = !debug;
+						say("Debug messages " + (debug ? "on" : "off") + ".", Formatting.YELLOW);
+						return 1;
+					}))
+					.then(literal("delay").then(argument("ticks", IntegerArgumentType.integer(2, 100)).executes(ctx -> {
+						config.clickDelay = IntegerArgumentType.getInteger(ctx, "ticks");
+						save();
+						say("Clicks are now " + config.clickDelay + " ticks apart (20 = 1 second).", Formatting.YELLOW);
+						return 1;
+					})))
+					.then(literal("learn").executes(ctx -> learn("default"))
+							.then(literal("stop").executes(ctx -> learnStop()))
+							.then(argument("name", StringArgumentType.word()).executes(ctx -> learn(StringArgumentType.getString(ctx, "name"))))));
+			d.register(literal("craftbot").redirect(node));
+		});
 	}
 
 	// ===================================================================== learning
 
+	static int learn(String name) {
+		running = false;
+		learning = true;
+		learnName = name;
+		learnRecipe = new Recipe();
+		learnScreen = -1;
+		learnSyncId = -1;
+		say("Learning \"" + name + "\": right-click the table, put the items in, click the result, pick from any menu that pops up,"
+				+ " and take the item out if it doesn't go to your inventory by itself. Then /smithtable learn stop.", Formatting.AQUA);
+		return 1;
+	}
+
+	static int learnStop() {
+		learning = false;
+		if (learnRecipe == null || learnRecipe.steps.isEmpty() || learnRecipe.table == null) {
+			say("Nothing was recorded (right-click the table first, then click in its menu). Kept the old recipe.", Formatting.YELLOW);
+			return 0;
+		}
+		config.recipes.put(learnName, learnRecipe);
+		config.last = learnName;
+		save();
+		say("Learned \"" + learnName + "\": " + learnRecipe.steps.size() + " clicks in " + (learnScreen + 1) + " menu" + (learnScreen > 0 ? "s" : "") + ":", Formatting.GREEN);
+		list(learnRecipe);
+		say("/smithtable start " + (learnName.equals("default") ? "" : learnName + " ") + "[count] to make more.", Formatting.GREEN);
+		return 1;
+	}
+
 	/** Called for every slot click (from the mixin), before it happens. */
 	public static void onClickSlot(int syncId, int slot, int button, SlotActionType type) {
-		if (!learning || clicking) {
+		if (!learning || clicking || learnRecipe == null || learnRecipe.table == null) {
 			return;
 		}
 		MinecraftClient c = MinecraftClient.getInstance();
@@ -141,6 +188,13 @@ public final class SmithTable {
 		ScreenHandler h = hs.getScreenHandler();
 		if (h.syncId != syncId || h.slots.size() <= 36) {
 			return;
+		}
+		if (syncId != learnSyncId) {
+			learnSyncId = syncId;
+			learnScreen++; // a new menu opened
+			if (learnScreen > 0) {
+				say("Next menu: \"" + hs.getTitle().getString() + "\"", Formatting.AQUA);
+			}
 		}
 		Step s = new Step();
 		s.slot = slot;
@@ -152,8 +206,10 @@ public final class SmithTable {
 		ItemStack in = slot >= 0 && slot < h.slots.size() ? h.getSlot(slot).getStack() : ItemStack.EMPTY;
 		s.slotKey = key(in);
 		s.slotName = Blacksmith.name(in);
-		config.tableSize = size;
-		recorded.add(s);
+		s.screen = learnScreen;
+		s.title = hs.getTitle().getString();
+		s.size = size;
+		learnRecipe.steps.add(s);
 		if (debug) {
 			say("recorded: " + describe(s), Formatting.DARK_GRAY);
 		}
@@ -169,32 +225,49 @@ public final class SmithTable {
 	}
 
 	static String describe(Step s) {
-		String click = "QUICK_MOVE".equals(s.type) ? "shift-click" : s.button == 1 ? "right-click" : "click";
+		String click = "QUICK_MOVE".equals(s.type) ? "shift-click" : "QUICK_CRAFT".equals(s.type) ? "drag" : s.button == 1 ? "right-click" : "click";
+		String where = s.screen > 0 ? " [menu " + (s.screen + 1) + (s.title.isEmpty() ? "" : " \"" + s.title + "\"") + "]" : "";
+		if (s.slot < 0) {
+			return click + " (outside / drag start or end)" + where;
+		}
 		if (!s.table) {
-			return click + " " + (s.cursorKey.isEmpty() ? "your " + nameOf(s.slotKey) : "your inventory (putting back " + nameOf(s.cursorKey) + ")");
+			return click + " " + (s.cursorKey.isEmpty() ? "your " + nameOf(s.slotKey) : "your inventory (putting back " + nameOf(s.cursorKey) + ")") + where;
 		}
 		if (!s.cursorKey.isEmpty()) {
-			return click + " table slot " + s.slot + " with " + nameOf(s.cursorKey);
+			return click + " slot " + s.slot + " with " + nameOf(s.cursorKey) + where;
 		}
-		return click + " " + (s.slotKey.isEmpty() ? "table slot " + s.slot : "\"" + nameOf(s.slotKey) + "\" (table slot " + s.slot + ")");
+		return click + " " + (s.slotKey.isEmpty() ? "slot " + s.slot : "\"" + nameOf(s.slotKey) + "\" (slot " + s.slot + ")") + where;
+	}
+
+	static void list(Recipe r) {
+		for (int i = 0; i < r.steps.size(); i++) {
+			say("  " + (i + 1) + ". " + describe(r.steps.get(i)), Formatting.GRAY);
+		}
 	}
 
 	// ===================================================================== running
 
-	static int start(int count) {
-		if (config.table == null || config.steps.isEmpty()) {
-			say("Nothing learned yet: /smithtable learn first.", Formatting.RED);
+	static int start(String name, int count) {
+		Recipe r = config.recipes.get(name);
+		if (r == null || r.table == null || r.steps.isEmpty()) {
+			say("No recipe called \"" + name + "\". " + (config.recipes.isEmpty() ? "/smithtable learn first." : "Learned: " + String.join(", ", config.recipes.keySet())), Formatting.RED);
 			return 0;
 		}
 		learning = false;
 		running = true;
+		cur = r;
+		curName = name;
+		config.last = name;
+		save();
 		stepIdx = 0;
 		made = 0;
 		batch = count;
 		wait = 0;
 		waited = 0;
 		openTries = 0;
-		say("Started" + (count > 0 ? " (" + count + " to make)" : "") + ". /smithtable stop to stop.", Formatting.GREEN);
+		lastSync = -1;
+		lastScreen = -1;
+		say("Making \"" + name + "\"" + (count > 0 ? " x" + count : "") + ". /smithtable stop to stop.", Formatting.GREEN);
 		return 1;
 	}
 
@@ -211,13 +284,15 @@ public final class SmithTable {
 	}
 
 	static int status() {
-		say("Smithing table: " + (running ? "running, made " + made + (batch > 0 ? " of " + batch : "") : learning ? "learning" : "stopped")
-				+ ", table " + (config.table == null ? "not set" : config.table[0] + " " + config.table[1] + " " + config.table[2])
-				+ ", " + config.steps.size() + " clicks learned, " + config.clickDelay + " ticks between clicks", Formatting.GOLD);
-		for (int i = 0; i < config.steps.size(); i++) {
-			say("  " + (i + 1) + ". " + describe(config.steps.get(i)), Formatting.GRAY);
+		say("Crafting bot: " + (running ? "making \"" + curName + "\", " + made + (batch > 0 ? " of " + batch : "") + " made" : learning ? "learning \"" + learnName + "\"" : "stopped")
+				+ ", " + config.clickDelay + " ticks between clicks", Formatting.GOLD);
+		for (Map.Entry<String, Recipe> e : config.recipes.entrySet()) {
+			Recipe r = e.getValue();
+			say("\"" + e.getKey() + "\"" + (e.getKey().equals(config.last) ? " (last used)" : "") + ": block "
+					+ (r.table == null ? "?" : r.table[0] + " " + r.table[1] + " " + r.table[2]) + ", " + r.steps.size() + " clicks", Formatting.WHITE);
+			list(r);
 		}
-		say("/smithtable learn | learn stop | start [count] | stop | delay <ticks> | debug", Formatting.DARK_GRAY);
+		say("/smithtable learn [name] | learn stop | start [name] [count] | stop | forget <name> | delay <ticks> | debug", Formatting.DARK_GRAY);
 		return 1;
 	}
 
@@ -236,27 +311,11 @@ public final class SmithTable {
 			wait--;
 			return;
 		}
+		List<Step> steps = cur.steps;
 		ScreenHandler h = handler(c);
-		if (h == null) {
-			// open the table
-			if (++openTries > 5) {
-				stop("The smithing table won't open (stand next to it).");
-				return;
-			}
-			BlockPos bp = new BlockPos(config.table[0], config.table[1], config.table[2]);
-			if (c.player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(bp)) > 25) {
-				stop("Too far from the smithing table at " + bp.toShortString() + ".");
-				return;
-			}
-			open(c, bp);
-			dbg("opening the table");
-			wait = 20;
-			return;
-		}
-		openTries = 0;
-		if (stepIdx >= config.steps.size()) {
+		if (stepIdx >= steps.size()) {
 			// one made: put back whatever is on the cursor, then go again
-			if (!h.getCursorStack().isEmpty()) {
+			if (h != null && !h.getCursorStack().isEmpty()) {
 				if (!stow(c, h)) {
 					stop("No room in your inventory.");
 					return;
@@ -271,33 +330,99 @@ public final class SmithTable {
 				return;
 			}
 			stepIdx = 0;
+			lastScreen = -1;
 			wait = delay();
 			return;
 		}
-		Step s = config.steps.get(stepIdx);
+		Step s = steps.get(stepIdx);
+		if (s.screen > lastScreen && lastScreen >= 0) {
+			// this click is in the next menu: wait for it to open
+			if (h == null || h.syncId == lastSync) {
+				if (++waited > 100) {
+					stop("The next menu (\"" + s.title + "\") didn't open.");
+				}
+				return;
+			}
+			lastScreen = s.screen;
+			lastSync = h.syncId;
+			waited = 0;
+			dbg("menu " + (s.screen + 1) + " open: " + c.currentScreen.getTitle().getString());
+			wait = delay();
+			return;
+		}
+		if (lastScreen < 0) {
+			// start of a round: the block's own menu has to be open
+			if (h != null && s.screen == 0 && sameMenu(c, h, s)) {
+				lastScreen = 0;
+				lastSync = h.syncId;
+			} else {
+				if (h != null) {
+					dbg("closing \"" + c.currentScreen.getTitle().getString() + "\" to reopen the table");
+					if (!h.getCursorStack().isEmpty()) {
+						stow(c, h);
+						wait = delay();
+						return;
+					}
+					c.player.closeHandledScreen();
+					wait = 5;
+					return;
+				}
+				if (++openTries > 5) {
+					stop("The table won't open (stand next to it).");
+					return;
+				}
+				BlockPos bp = new BlockPos(cur.table[0], cur.table[1], cur.table[2]);
+				if (c.player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(bp)) > 25) {
+					stop("Too far from the table at " + bp.toShortString() + ".");
+					return;
+				}
+				open(c, bp);
+				dbg("opening the table");
+				wait = 20;
+				return;
+			}
+			openTries = 0;
+		}
+		if (h != null && h.syncId != lastSync && sameMenu(c, h, s)) {
+			lastSync = h.syncId; // the same menu reopened by the server: carry on
+		}
+		if (h == null || h.syncId != lastSync) {
+			// the menu closed (or changed) in the middle: start the round again
+			dbg("the menu closed mid-way, starting over");
+			stepIdx = 0;
+			lastScreen = -1;
+			lastSync = -1;
+			wait = delay();
+			return;
+		}
 		int size = h.slots.size() - 36;
-		ItemStack cur = h.getCursorStack();
+		ItemStack cursor = h.getCursorStack();
 		int target = s.slot;
 		if (!s.table && s.slot >= 0) {
 			if (s.cursorKey.isEmpty()) {
 				// pick an item up from your inventory: wherever it is now
-				target = findPlayer(h, s.slotKey, size);
+				if (!"QUICK_MOVE".equals(s.type) && placementsDone(h, stepIdx, s.slotKey)) {
+					dbg("step " + (stepIdx + 1) + ": skipped (" + nameOf(s.slotKey) + " is still in the slots)");
+					skipPlacements(h, s.slotKey);
+					return;
+				}
+				target = findPlayer(h, s.slotKey);
 				if (target < 0) {
 					stop("Out of " + nameOf(s.slotKey) + ".");
 					return;
 				}
-				if (!cur.isEmpty() && !"QUICK_MOVE".equals(s.type)) {
+				if (!cursor.isEmpty() && !"QUICK_MOVE".equals(s.type)) {
 					stow(c, h); // something left over on the cursor from before
 					wait = delay();
 					return;
 				}
 			} else {
 				// putting things back into your inventory
-				if (cur.isEmpty()) {
+				if (cursor.isEmpty()) {
 					next();
 					return;
 				}
-				target = putBackSlot(h, cur);
+				target = putBackSlot(h, cursor);
 				if (target < 0) {
 					stop("No room in your inventory.");
 					return;
@@ -305,14 +430,20 @@ public final class SmithTable {
 			}
 		} else if (s.table) {
 			if (!s.cursorKey.isEmpty()) {
-				// putting an item into the grid: make sure it's on the cursor
-				if (!key(cur).equals(s.cursorKey)) {
-					if (!cur.isEmpty()) {
+				// putting an item into a slot: not needed if it still has some from last time
+				if (!"QUICK_CRAFT".equals(s.type) && key(h.getSlot(s.slot).getStack()).equals(s.cursorKey) && !key(cursor).equals(s.cursorKey)) {
+					dbg("step " + (stepIdx + 1) + ": skipped (slot " + s.slot + " still has " + nameOf(s.cursorKey) + ")");
+					next();
+					wait = 1;
+					return;
+				}
+				if (!key(cursor).equals(s.cursorKey)) {
+					if (!cursor.isEmpty()) {
 						stow(c, h);
 						wait = delay();
 						return;
 					}
-					int from = findPlayer(h, s.cursorKey, size);
+					int from = findPlayer(h, s.cursorKey);
 					if (from < 0) {
 						stop("Out of " + nameOf(s.cursorKey) + ".");
 						return;
@@ -323,13 +454,13 @@ public final class SmithTable {
 					return;
 				}
 			} else if (!s.slotKey.isEmpty()) {
-				// clicking a result: find it by name (it can move around on the parchment)
+				// clicking a result or a choice: find it by name (it can move around)
 				target = findTable(h, s.slotKey, s.slot, size);
 				if (target < 0) {
 					if (++waited < 60) {
 						return; // give it a moment to show up
 					}
-					stop("\"" + nameOf(s.slotKey) + "\" didn't show up on the right. Check the items, or /smithtable learn again.");
+					stop("\"" + nameOf(s.slotKey) + "\" didn't show up. Check the items, or /smithtable learn again.");
 					return;
 				}
 			}
@@ -337,7 +468,52 @@ public final class SmithTable {
 		waited = 0;
 		dbg("step " + (stepIdx + 1) + ": " + describe(s) + " -> slot " + target);
 		click(c, h, target, s.button, SlotActionType.valueOf(s.type));
+		lastSync = h.syncId;
 		next();
+	}
+
+	/** Whether the open menu looks like the one this click was learned in (same title and size). */
+	static boolean sameMenu(MinecraftClient c, ScreenHandler h, Step s) {
+		boolean title = s.title.isEmpty() || c.currentScreen.getTitle().getString().equals(s.title);
+		boolean size = s.size <= 0 || h.slots.size() - 36 == s.size;
+		return title && size;
+	}
+
+	/** The placements right after picking this item up all go to slots that still have it: no need to pick it up. */
+	static boolean placementsDone(ScreenHandler h, int from, String item) {
+		List<Step> steps = cur.steps;
+		int size = h.slots.size() - 36;
+		boolean any = false;
+		for (int j = from + 1; j < steps.size(); j++) {
+			Step t = steps.get(j);
+			if (!t.cursorKey.equals(item) || t.screen != steps.get(from).screen) {
+				break;
+			}
+			if (t.table && t.slot >= 0 && t.slot < size) {
+				if (!key(h.getSlot(t.slot).getStack()).equals(item)) {
+					return false;
+				}
+				any = true;
+			} else if (t.slot >= 0) {
+				break; // put back into the inventory: end of this item's placements
+			}
+		}
+		return any;
+	}
+
+	/** Skips the pick-up step and the placements (and drag start/end) that follow it. */
+	static void skipPlacements(ScreenHandler h, String item) {
+		List<Step> steps = cur.steps;
+		int screen = steps.get(stepIdx).screen;
+		stepIdx++;
+		while (stepIdx < steps.size()) {
+			Step t = steps.get(stepIdx);
+			if (!t.cursorKey.equals(item) || t.screen != screen || !t.table && t.slot >= 0) {
+				break;
+			}
+			stepIdx++;
+		}
+		wait = 1;
 	}
 
 	private static void next() {
@@ -350,8 +526,8 @@ public final class SmithTable {
 	}
 
 	/** A slot in your inventory part holding this item (by id and name). */
-	static int findPlayer(ScreenHandler h, String key, int size) {
-		size = h.slots.size() - 36;
+	static int findPlayer(ScreenHandler h, String key) {
+		int size = h.slots.size() - 36;
 		for (int i = size; i < size + 36; i++) {
 			if (key(h.getSlot(i).getStack()).equals(key)) {
 				return i;
@@ -360,7 +536,7 @@ public final class SmithTable {
 		return -1;
 	}
 
-	/** The table slot holding this item: the learned slot if it's there, else wherever it is now. */
+	/** The menu slot holding this item: the learned slot if it's there, else wherever it is now. */
 	static int findTable(ScreenHandler h, String key, int pref, int size) {
 		if (pref >= 0 && pref < size && key(h.getSlot(pref).getStack()).equals(key)) {
 			return pref;
@@ -424,8 +600,20 @@ public final class SmithTable {
 				Config c = GSON.fromJson(Files.readString(file), Config.class);
 				if (c != null) {
 					config = c;
-					if (config.steps == null) {
-						config.steps = new ArrayList<>();
+					if (config.recipes == null) {
+						config.recipes = new LinkedHashMap<>();
+					}
+					if (config.steps != null && !config.steps.isEmpty() && config.table != null) {
+						// the old single recipe becomes "default"
+						Recipe r = new Recipe();
+						r.table = config.table;
+						r.steps = config.steps;
+						config.recipes.putIfAbsent("default", r);
+						config.steps = null;
+						config.table = null;
+					}
+					if (config.last == null) {
+						config.last = "default";
 					}
 				}
 			}
@@ -451,7 +639,7 @@ public final class SmithTable {
 	static void say(String s, Formatting f) {
 		MinecraftClient c = MinecraftClient.getInstance();
 		if (c.player != null) {
-			c.player.sendMessage(Text.literal("[SmithTable] " + s).formatted(f), false);
+			c.player.sendMessage(Text.literal("[Crafting] " + s).formatted(f), false);
 		}
 	}
 }
