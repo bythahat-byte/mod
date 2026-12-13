@@ -999,11 +999,11 @@ public final class KeyTimer implements ClientModInitializer {
 		nextStepAt = Long.MAX_VALUE;
 		boolean containerOpen = client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.HandledScreen<?>
 				&& !(client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.InventoryScreen);
-		if (containerOpen && !("chest".equals(step.action) || "deposit".equals(step.action))) {
+		if (containerOpen && !("chest".equals(step.action) || "deposit".equals(step.action) || "chestdrop".equals(step.action))) {
 			player.closeHandledScreen(); // a chest got opened by a stray click: close it and carry on
 		}
 		if (client.currentScreen != null && !(client.currentScreen instanceof net.minecraft.client.gui.screen.ingame.InventoryScreen)
-				&& !(containerOpen && ("chest".equals(step.action) || "deposit".equals(step.action)))) {
+				&& !(containerOpen && ("chest".equals(step.action) || "deposit".equals(step.action) || "chestdrop".equals(step.action)))) {
 			say(Text.literal("Key Timer: skipped " + step.action + " because a " + client.currentScreen.getClass().getSimpleName()
 					+ " screen was open").formatted(Formatting.YELLOW));
 			nextStepAt = System.nanoTime() + inventoryWaitNanos; // a chest or menu is open: skip this step
@@ -1013,7 +1013,7 @@ public final class KeyTimer implements ClientModInitializer {
 			nextStepAt = System.nanoTime() + inventoryWaitNanos; // still have enough wheat: nothing to do
 			return;
 		}
-		if ("chest".equals(step.action) || "deposit".equals(step.action)) {
+		if ("chest".equals(step.action) || "deposit".equals(step.action) || "chestdrop".equals(step.action)) {
 			startChest(client, step);
 			return;
 		}
@@ -1161,7 +1161,9 @@ public final class KeyTimer implements ClientModInitializer {
 		int[] state = {0, 0, 0, 0, 0, 0, 0, 0};
 		inventoryDelay = 0;
 		boolean deposit = "deposit".equals(step.action);
-		inventoryWork = () -> deposit ? depositStep(client, matches, state) : chestStep(client, matches, want, state);
+		boolean throwOut = "chestdrop".equals(step.action);
+		inventoryWork = () -> throwOut ? chestDropStep(client, matches, state)
+				: deposit ? depositStep(client, matches, state) : chestStep(client, matches, want, state);
 	}
 
 	private static String chestItemName = "";
@@ -1206,6 +1208,37 @@ public final class KeyTimer implements ClientModInitializer {
 		}
 		say(Text.literal("Key Timer: the chest didn't open after 3 tries, skipped taking " + chestItemName).formatted(Formatting.RED));
 		return -1;
+	}
+
+	/** "chestdrop": throws every matching stack in the open chest out onto the ground (Ctrl+Q on each). */
+	private static boolean chestDropStep(MinecraftClient client, java.util.function.Predicate<net.minecraft.item.ItemStack> matches, int[] state) {
+		int o = openChest(client, state);
+		if (o != 0) {
+			return o > 0;
+		}
+		if (state[2] == 0) {
+			state[2] = 1; // first tick with the screen open: give its contents a moment to arrive
+			inventoryDelay = 5;
+			return true;
+		}
+		net.minecraft.entity.player.PlayerInventory inv = client.player.getInventory();
+		net.minecraft.screen.ScreenHandler handler = client.player.currentScreenHandler;
+		while (state[1] < handler.slots.size()) {
+			net.minecraft.screen.slot.Slot slot = handler.slots.get(state[1]++);
+			if (slot.inventory == inv || !slot.hasStack() || !matches.test(slot.getStack())) {
+				continue;
+			}
+			client.interactionManager.clickSlot(handler.syncId, slot.id, 1, net.minecraft.screen.slot.SlotActionType.THROW, client.player);
+			state[3]++;
+			inventoryDelay = 2;
+			return true;
+		}
+		if (state[4]++ < 1 && state[3] > 0) {
+			state[1] = 0; // one more look, in case a stack didn't go
+			inventoryDelay = 4;
+			return true;
+		}
+		return false;
 	}
 
 	/** "deposit": shift-clicks every matching stack from your inventory into the open chest. */
@@ -2502,6 +2535,7 @@ public final class KeyTimer implements ClientModInitializer {
 							: "keep " + s.clickButton + " clicking " + trim(s.clickCps) + " times a second")
 					: "flick".equals(s.action) ? (s.flickEvery == null || s.flickEvery <= 0 ? "stop the head flick"
 							: "head flick between " + s.flickMin + " and " + s.flickMax + " pitch, about every " + trim(s.flickEvery) + "s" + (s.flickSteps != null ? ", " + s.flickSteps + " angles" : ""))
+					: "chestdrop".equals(s.action) ? "open the chest you're looking at and drop every " + (s.item != null && s.item.startsWith("name:") ? "item named " + s.item.substring(5) : s.item) + " in it"
 					: "deposit".equals(s.action) ? "put all " + (s.item != null && s.item.startsWith("name:") ? "items named " + s.item.substring(5) : s.item) + " into the chest you're looking at"
 					: "chest".equals(s.action) ? "take " + (s.item != null && s.item.startsWith("name:") ? "items named " + s.item.substring(5) : s.item) + " from the chest you're looking at (up to " + (s.stacks > 0 ? s.stacks : 9) + " stacks)"
 					: "mine".equals(s.action) ? "mine everything from " + s.mineX1 + " " + s.mineY1 + " " + s.mineZ1 + " to " + s.mineX2 + " " + s.mineY2 + " " + s.mineZ2
@@ -2533,7 +2567,7 @@ public final class KeyTimer implements ClientModInitializer {
 				+ "   leave when out: " + (config.leaveItem == null ? "off"
 						: (config.leaveItem.startsWith("name:") ? config.leaveItem.substring(5) : config.leaveItem)
 						+ (config.leaveBelow > 1 ? " (below " + config.leaveBelow + ")" : ""))
-				+ "   /keytimer start [save] [step] | startat <step> | stop | add | hold | move | wait | look | goto | refill | drop | stash | chest | deposit | flick | clicker | select | slot | crafthay | harvest | repeat | edit <n> | insert <n> | remove <n> | clear | loop | save | load | saves").formatted(Formatting.DARK_GRAY));
+				+ "   /keytimer start [save] [step] | startat <step> | stop | add | hold | move | wait | look | goto | refill | drop | stash | chest | deposit | chestdrop | flick | clicker | select | slot | crafthay | harvest | repeat | edit <n> | insert <n> | remove <n> | clear | loop | save | load | saves").formatted(Formatting.DARK_GRAY));
 		return 1;
 	}
 
@@ -2631,6 +2665,20 @@ public final class KeyTimer implements ClientModInitializer {
 								action.run(ctx, Step.inventory("swapin", "name:" + StringArgumentType.getString(ctx, "name").trim(),
 										DoubleArgumentType.getDouble(ctx, "waitSeconds"))))))))
 				.then(chestForm(action))
+				.then(literal("chestdrop")
+						.then(literal("named").then(argument("name", StringArgumentType.string())
+								.then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400)).executes(ctx ->
+										action.run(ctx, Step.inventory("chestdrop", "name:" + StringArgumentType.getString(ctx, "name").trim(),
+												DoubleArgumentType.getDouble(ctx, "waitSeconds")))))))
+						.then(argument("item", StringArgumentType.string())
+								.then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400)).executes(ctx -> {
+									String item = StringArgumentType.getString(ctx, "item").toLowerCase(Locale.ROOT);
+									if (itemMatcher(item) == null) {
+										ctx.getSource().sendError(Text.literal("Unknown item \"" + item + "\". Use chestdrop named <name> for custom items"));
+										return 0;
+									}
+									return action.run(ctx, Step.inventory("chestdrop", item, DoubleArgumentType.getDouble(ctx, "waitSeconds")));
+								}))))
 				.then(literal("deposit")
 						.then(literal("named").then(argument("name", StringArgumentType.string())
 								.then(argument("waitSeconds", DoubleArgumentType.doubleArg(0, 86400)).executes(ctx ->
@@ -2986,6 +3034,7 @@ public final class KeyTimer implements ClientModInitializer {
 							: "keep " + s.clickButton + " clicking " + trim(s.clickCps) + " times a second")
 					: "flick".equals(s.action) ? (s.flickEvery == null || s.flickEvery <= 0 ? "stop the head flick"
 							: "head flick between " + s.flickMin + " and " + s.flickMax + " pitch, about every " + trim(s.flickEvery) + "s" + (s.flickSteps != null ? ", " + s.flickSteps + " angles" : ""))
+					: "chestdrop".equals(s.action) ? "open the chest you're looking at and drop every " + (s.item != null && s.item.startsWith("name:") ? "item named " + s.item.substring(5) : s.item) + " in it"
 					: "deposit".equals(s.action) ? "put all " + (s.item != null && s.item.startsWith("name:") ? "items named " + s.item.substring(5) : s.item) + " into the chest you're looking at"
 					: "chest".equals(s.action) ? "take " + (s.item != null && s.item.startsWith("name:") ? "items named " + s.item.substring(5) : s.item) + " from the chest you're looking at (up to " + (s.stacks > 0 ? s.stacks : 9) + " stacks)"
 					: "mine".equals(s.action) ? "mine everything from " + s.mineX1 + " " + s.mineY1 + " " + s.mineZ1 + " to " + s.mineX2 + " " + s.mineY2 + " " + s.mineZ2
