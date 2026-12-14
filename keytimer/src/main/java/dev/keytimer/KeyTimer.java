@@ -2160,7 +2160,10 @@ public final class KeyTimer implements ClientModInitializer {
 		}
 		net.minecraft.util.math.BlockPos t = mineAt(mineCursor);
 		net.minecraft.util.math.Vec3d eye = p.getEyePos();
-		net.minecraft.util.math.Vec3d c = net.minecraft.util.math.Vec3d.ofCenter(t);
+		// aim at the middle of what's actually there (a snow layer or slab is only the bottom of the block)
+		net.minecraft.util.shape.VoxelShape shape = world.getBlockState(t).getOutlineShape(world, t);
+		net.minecraft.util.math.Vec3d c = shape.isEmpty() ? net.minecraft.util.math.Vec3d.ofCenter(t)
+				: shape.getBoundingBox().getCenter().add(t.getX(), t.getY(), t.getZ());
 		double dx = c.x - eye.x, dy = c.y - eye.y, dz = c.z - eye.z;
 		double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
 		if (dist < mineBestDist - 0.1) {
