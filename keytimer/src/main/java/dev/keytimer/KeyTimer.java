@@ -2179,6 +2179,9 @@ public final class KeyTimer implements ClientModInitializer {
 		// only ever break blocks inside the box
 		boolean aimInBox = client.crosshairTarget instanceof net.minecraft.util.hit.BlockHitResult bh
 				&& bh.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK && inMineBox(bh.getBlockPos());
+		if (aimInBox) {
+			bestToolFor(client, world.getBlockState(((net.minecraft.util.hit.BlockHitResult) client.crosshairTarget).getBlockPos()));
+		}
 		client.options.attackKey.setPressed(aimInBox);
 		boolean inReach = dist <= p.getBlockInteractionRange() - 0.3;
 		if (inReach) {
@@ -2200,6 +2203,44 @@ public final class KeyTimer implements ClientModInitializer {
 		} else if (now % 2_000_000_000L < 50_000_000L) {
 			actionBar(Text.literal(String.format(Locale.ROOT, "Mining: %d%% (layer y=%d)", mineCursor * 100 / mineTotal, t.getY()))
 					.formatted(Formatting.GRAY));
+		}
+	}
+
+	/** How good a stack is for breaking this block: its speed, much better if the block needs a tool and this one gets the drop. */
+	private static float toolScore(net.minecraft.item.ItemStack st, net.minecraft.block.BlockState state) {
+		if (st.isDamageable() && st.getMaxDamage() - st.getDamage() <= 2) {
+			return 0; // about to break: don't use it
+		}
+		float speed = st.getMiningSpeedMultiplier(state);
+		if (state.isToolRequired()) {
+			speed += st.isSuitableFor(state) ? 1000 : -1000;
+		}
+		return speed;
+	}
+
+	/** mine: holds the best tool you have for the block (shovel for dirt, pickaxe for stone, axe for wood...). */
+	private static void bestToolFor(MinecraftClient client, net.minecraft.block.BlockState state) {
+		net.minecraft.entity.player.PlayerInventory inv = client.player.getInventory();
+		int sel = inv.getSelectedSlot();
+		float have = toolScore(inv.getStack(sel), state);
+		int best = -1;
+		float bestScore = Math.max(have, 1.0f) + 0.01f; // only switch for something actually better than what's in hand
+		for (int i = 0; i < 36; i++) {
+			float sc = toolScore(inv.getStack(i), state);
+			if (sc > bestScore || (sc == bestScore && best >= 9 && i < 9)) {
+				bestScore = sc;
+				best = i;
+			}
+		}
+		if (best < 0 || best == sel) {
+			return;
+		}
+		if (best < 9) {
+			KeyBinding.onKeyPressed(InputUtil.fromTranslationKey(client.options.hotbarKeys[best].getBoundKeyTranslationKey()));
+		} else {
+			// in the inventory: swap it into the hand slot
+			client.interactionManager.clickSlot(client.player.playerScreenHandler.syncId, best, sel,
+					net.minecraft.screen.slot.SlotActionType.SWAP, client.player);
 		}
 	}
 

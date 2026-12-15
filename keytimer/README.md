@@ -104,6 +104,8 @@ works on the part it can see and gets the rest as it walks there.
 /keytimer mine selection 0          add a step that digs out everything between them
 /keytimer mine 100 70 200 120 60 230 0   the same with coordinates typed in
 ```
-Start standing on top of the area holding a pickaxe. It digs the top layer first, row by row, then the
+Start standing on top of the area with your tools on you. For each block it switches to the best one you
+have (shovel for dirt and sand, pickaxe for stone and ores, axe for wood...), from the hotbar or the inventory,
+and never uses a tool that's about to break. It digs the top layer first, row by row, then the
 next layer down, walking to blocks that are out of reach. It only breaks blocks inside the box, never
 opens up lava, skips water and unbreakable blocks, and skips any block it can't reach or break in time.
